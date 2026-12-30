@@ -36,11 +36,15 @@ func assistant(text string, calls ...llm.ToolCall) llm.Message {
 
 func newSession(t *testing.T) *session.Session {
 	t.Helper()
-	s, err := session.Create(t.TempDir(), session.Meta{Model: "m", CWD: t.TempDir(), SystemPrompt: "sys"})
+	store, err := session.OpenStore(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.Close() })
+	t.Cleanup(func() { store.Close() })
+	s, err := store.Create(session.Meta{Model: "m", CWD: t.TempDir(), SystemPrompt: "sys"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return s
 }
 

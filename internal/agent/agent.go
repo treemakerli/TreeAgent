@@ -54,17 +54,15 @@ func (a *Agent) Run(ctx context.Context, s *session.Session, prompt string) (Out
 		if err != nil {
 			return out, err
 		}
+		latency := time.Since(started)
 		out.Tokens += resp.Usage.TotalTokens
-		if err := s.RecordTurn(session.Turn{
-			FinishReason: resp.FinishReason, Usage: resp.Usage, LatencyMS: time.Since(started).Milliseconds(),
-		}); err != nil {
-			return out, err
-		}
 
 		// 2. 先保存模型消息，再执行工具。
 		calls := resp.Message.ToolCalls
 		badArgs := sanitizeArgs(calls)
-		if err := s.Append(resp.Message); err != nil {
+		if err := s.AppendReply(resp.Message, session.Turn{
+			FinishReason: resp.FinishReason, Usage: resp.Usage, Latency: latency,
+		}); err != nil {
 			return out, err
 		}
 
@@ -79,12 +77,14 @@ func (a *Agent) Run(ctx context.Context, s *session.Session, prompt string) (Out
 		// 4. 按顺序执行，每个调用都必须有一条对应的 tool 消息。
 		for i, call := range calls {
 			out.ToolCalls++
-			result := a.runTool(ctx, s.Meta.CWD, call.Function, badArgs[i])
+			result, elapsed := a.runTool(ctx, s.Meta.CWD, call.Function, badArgs[i])
 			content := result.Output
 			if result.IsError {
 				content = "ERROR: " + content
 			}
-			if err := s.Append(llm.Message{Role: "tool", ToolCallID: call.ID, Content: content}); err != nil {
+			if err := s.AppendToolResult(session.ToolRun{
+				Call: call, Output: content, IsError: result.IsError, Duration: elapsed,
+			}); err != nil {
 				return out, err
 			}
 		}
@@ -96,28 +96,30 @@ func (a *Agent) Run(ctx context.Context, s *session.Session, prompt string) (Out
 	return out, nil
 }
 
-func (a *Agent) runTool(ctx context.Context, cwd string, fn llm.FunctionCall, badArgs string) tools.Result {
+// runTool 返回结果和执行耗时，没有执行时耗时为 0。
+func (a *Agent) runTool(ctx context.Context, cwd string, fn llm.FunctionCall, badArgs string) (tools.Result, time.Duration) {
 	if ctx.Err() != nil {
-		return tools.Result{Output: "interrupted by user before running", IsError: true}
+		return tools.Result{Output: "interrupted by user before running", IsError: true}, 0
 	}
 	if a.Hooks.OnToolCall != nil {
 		a.Hooks.OnToolCall(fn.Name, fn.Arguments)
 	}
-	started := time.Now()
 	var result tools.Result
+	var elapsed time.Duration
 	switch {
 	case badArgs != "":
 		result = tools.Result{Output: "arguments were not valid JSON: " + badArgs, IsError: true}
 	case tools.NeedsApproval(fn.Name) && (a.Hooks.Approve == nil || !a.Hooks.Approve(ctx, fn.Name, fn.Arguments)):
 		result = tools.Result{Output: "user declined to run this tool", IsError: true}
 	default:
-		started = time.Now() // 不计入等待确认的时间
+		started := time.Now() // 不计入等待确认的时间
 		result = tools.Execute(ctx, cwd, fn.Name, fn.Arguments)
+		elapsed = time.Since(started)
 	}
 	if a.Hooks.OnToolResult != nil {
-		a.Hooks.OnToolResult(fn.Name, result, time.Since(started))
+		a.Hooks.OnToolResult(fn.Name, result, elapsed)
 	}
-	return result
+	return result, elapsed
 }
 
 // sanitizeArgs 把不合法的参数换成 {}，返回每个调用的原始坏参数。
@@ -149,9 +151,9 @@ func closeDanglingCalls(s *session.Session) error {
 			if answered[call.ID] {
 				continue
 			}
-			if err := s.Append(llm.Message{
-				Role: "tool", ToolCallID: call.ID,
-				Content: "ERROR: the agent stopped during this call; it may or may not have taken effect",
+			if err := s.AppendToolResult(session.ToolRun{
+				Call: call, IsError: true,
+				Output: "ERROR: the agent stopped during this call; it may or may not have taken effect",
 			}); err != nil {
 				return err
 			}

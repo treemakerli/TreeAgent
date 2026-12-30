@@ -1,167 +1,257 @@
-// Package session 用只追加的 JSONL 文件保存会话，每行一条事件。
+// Package session 用 SQLite 保存会话。表结构和每个字段的含义见 schema.sql。
 package session
 
 import (
-	"bytes"
 	"crypto/rand"
+	"database/sql"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
-	"slices"
 	"time"
+
+	_ "modernc.org/sqlite" // 注册名为 sqlite 的驱动
 
 	"github.com/treemakerli/TreeAgent/internal/llm"
 )
 
+//go:embed schema.sql
+var schema string
+
+// 固定宽度的 UTC 时间，按文本排序就是按时间排序。
+const timeLayout = "2006-01-02T15:04:05.000Z07:00"
+
+type Store struct{ db *sql.DB }
+
+// OpenStore 打开数据库，文件或表不存在时自动创建。
+func OpenStore(path string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	// 会话里可能有源码和命令输出，先以 0600 建好文件，SQLite 的附属文件会沿用这个权限。
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	f.Close()
+
+	options := url.Values{
+		"_pragma": {"busy_timeout(5000)", "journal_mode(WAL)", "foreign_keys(1)"},
+		"_txlock": {"immediate"}, // 多个 treeagent 同时写时排队，而不是报 database is locked
+	}
+	dsn := url.URL{Scheme: "file", Path: path, RawQuery: options.Encode()}
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return nil, err
+	}
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("初始化数据库 %s 失败: %w", path, err)
+	}
+	return &Store{db: db}, nil
+}
+
+func (st *Store) Close() error { return st.db.Close() }
+
 type Meta struct {
-	ID           string    `json:"id"`
-	Title        string    `json:"title"`
-	Model        string    `json:"model"`
-	CWD          string    `json:"cwd"`
-	SystemPrompt string    `json:"system_prompt"`
-	CreatedAt    time.Time `json:"created_at"`
+	ID           string
+	Title        string
+	Model        string
+	CWD          string
+	SystemPrompt string
+	CreatedAt    time.Time
 }
 
-// Turn 记录一次模型请求的统计。请求本身可由 Meta 和此前的消息还原，不重复保存。
-type Turn struct {
-	FinishReason string    `json:"finish_reason"`
-	Usage        llm.Usage `json:"usage"`
-	LatencyMS    int64     `json:"latency_ms"`
-}
-
-type event struct {
-	Type    string       `json:"type"` // meta | message | turn
-	Time    time.Time    `json:"time"`
-	Meta    *Meta        `json:"meta,omitempty"`
-	Message *llm.Message `json:"message,omitempty"`
-	Turn    *Turn        `json:"turn,omitempty"`
-}
-
+// Session 是一次会话。Messages 是 messages 表的内存副本，只能通过 Append 系列方法追加。
 type Session struct {
 	Meta     Meta
 	Messages []llm.Message
-	file     *os.File
+	db       *sql.DB
 }
 
-func Create(dir string, meta Meta) (*Session, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
+// Create 新建会话，ID 和创建时间由这里生成。
+func (st *Store) Create(meta Meta) (*Session, error) {
 	id := make([]byte, 4)
 	if _, err := rand.Read(id); err != nil {
 		return nil, err
 	}
 	meta.ID = hex.EncodeToString(id)
-	meta.CreatedAt = time.Now()
-	// 会话里可能有源码和命令输出，只允许本人读写。
-	f, err := os.OpenFile(pathOf(dir, meta.ID), os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, 0o600)
+	meta.CreatedAt = time.Now().UTC().Truncate(time.Millisecond)
+	_, err := st.db.Exec(`
+		INSERT INTO sessions (id, title, model, cwd, system_prompt, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		meta.ID, meta.Title, meta.Model, meta.CWD, meta.SystemPrompt, meta.CreatedAt.Format(timeLayout))
 	if err != nil {
 		return nil, err
 	}
-	s := &Session{Meta: meta, file: f}
-	if err := s.write(event{Type: "meta", Meta: &meta}); err != nil {
-		f.Close()
-		return nil, err
-	}
-	return s, nil
+	return &Session{Meta: meta, db: st.db}, nil
 }
 
-var validID = regexp.MustCompile("^[0-9a-f]{8}$")
+const selectMeta = "SELECT id, title, model, cwd, system_prompt, created_at FROM sessions "
 
-// Open 恢复会话。上次写到一半的末行会被截掉，保证后续追加仍是合法 JSONL。
-func Open(dir, id string) (*Session, error) {
-	if !validID.MatchString(id) {
-		return nil, fmt.Errorf("会话 ID %q 不合法", id)
-	}
-	path := pathOf(dir, id)
-	s, size, err := load(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("会话 %s 不存在", id)
+// Load 恢复会话，读出全部历史消息。
+func (st *Store) Load(id string) (*Session, error) {
+	meta, err := scanMeta(st.db.QueryRow(selectMeta+"WHERE id = ?", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("会话 %q 不存在", id)
 	}
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Truncate(path, size); err != nil {
-		return nil, err
-	}
-	if s.file, err = os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600); err != nil {
-		return nil, err
-	}
-	return s, nil
-}
 
-// load 只读地解析会话文件，返回会话和完整行的总字节数。
-func load(path string) (*Session, int64, error) {
-	data, err := os.ReadFile(path)
+	rows, err := st.db.Query(`
+		SELECT role, content, COALESCE(tool_calls, ''), COALESCE(tool_call_id, '')
+		FROM messages WHERE session_id = ? ORDER BY seq`, id)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	s := &Session{}
-	complete := bytes.LastIndexByte(data, '\n') + 1
-	for i, line := range bytes.Split(data[:complete], []byte("\n")) {
-		if len(line) == 0 {
-			continue
+	defer rows.Close()
+
+	s := &Session{Meta: meta, db: st.db}
+	for rows.Next() {
+		var m llm.Message
+		var calls string
+		if err := rows.Scan(&m.Role, &m.Content, &calls, &m.ToolCallID); err != nil {
+			return nil, err
 		}
-		var e event
-		if err := json.Unmarshal(line, &e); err != nil {
-			return nil, 0, fmt.Errorf("%s 第 %d 行损坏: %w", path, i+1, err)
+		if calls != "" {
+			if err := json.Unmarshal([]byte(calls), &m.ToolCalls); err != nil {
+				return nil, fmt.Errorf("会话 %s 第 %d 条消息的 tool_calls 损坏: %w", id, len(s.Messages)+1, err)
+			}
 		}
-		switch {
-		case e.Meta != nil:
-			s.Meta = *e.Meta
-		case e.Message != nil:
-			s.Messages = append(s.Messages, *e.Message)
-		}
+		s.Messages = append(s.Messages, m)
 	}
-	if s.Meta.ID == "" {
-		return nil, 0, fmt.Errorf("%s 缺少会话信息", path)
-	}
-	return s, int64(complete), nil
+	return s, rows.Err()
 }
 
 // List 返回所有会话信息，新的在前。
-func List(dir string) ([]Meta, error) {
-	paths, err := filepath.Glob(filepath.Join(dir, "*.jsonl"))
+func (st *Store) List() ([]Meta, error) {
+	rows, err := st.db.Query(selectMeta + "ORDER BY created_at DESC")
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
+
 	var metas []Meta
-	for _, path := range paths {
-		s, _, err := load(path)
+	for rows.Next() {
+		meta, err := scanMeta(rows)
 		if err != nil {
-			continue // 单个文件损坏不影响列表
+			return nil, err
 		}
-		metas = append(metas, s.Meta)
+		metas = append(metas, meta)
 	}
-	slices.SortFunc(metas, func(a, b Meta) int { return b.CreatedAt.Compare(a.CreatedAt) })
-	return metas, nil
+	return metas, rows.Err()
 }
 
-// Append 先落盘再更新内存，两者不会出现“内存有、文件没有”的情况。
-func (s *Session) Append(m llm.Message) error {
-	if err := s.write(event{Type: "message", Message: &m}); err != nil {
+func scanMeta(row interface{ Scan(...any) error }) (Meta, error) {
+	var m Meta
+	var created string
+	if err := row.Scan(&m.ID, &m.Title, &m.Model, &m.CWD, &m.SystemPrompt, &created); err != nil {
+		return Meta{}, err
+	}
+	var err error
+	m.CreatedAt, err = time.Parse(timeLayout, created)
+	return m, err
+}
+
+// Append 追加一条消息。
+func (s *Session) Append(m llm.Message) error { return s.save(m, nil) }
+
+// Turn 是一次模型请求的统计。
+type Turn struct {
+	FinishReason string
+	Usage        llm.Usage
+	Latency      time.Duration
+}
+
+// AppendReply 追加模型回复，同时在 api_turns 记录这次请求。
+func (s *Session) AppendReply(m llm.Message, t Turn) error {
+	return s.save(m, func(tx *sql.Tx, messageID int64) error {
+		_, err := tx.Exec(`
+			INSERT INTO api_turns (session_id, message_id, prompt_tokens, completion_tokens,
+			                       total_tokens, latency_ms, finish_reason, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			s.Meta.ID, messageID, t.Usage.PromptTokens, t.Usage.CompletionTokens,
+			t.Usage.TotalTokens, t.Latency.Milliseconds(), t.FinishReason, now())
+		return err
+	})
+}
+
+// ToolRun 是一次工具调用的结果。Duration 为 0 表示没有执行。
+type ToolRun struct {
+	Call     llm.ToolCall
+	Output   string
+	IsError  bool
+	Duration time.Duration
+}
+
+// AppendToolResult 追加一条 tool 消息，同时在 tool_calls 记录这次执行。
+func (s *Session) AppendToolResult(r ToolRun) error {
+	m := llm.Message{Role: "tool", ToolCallID: r.Call.ID, Content: r.Output}
+	return s.save(m, func(tx *sql.Tx, _ int64) error {
+		var duration any
+		if r.Duration > 0 {
+			duration = r.Duration.Milliseconds()
+		}
+		// 工具结果总是紧跟在发起调用的 assistant 消息之后，所以取最近的一条。
+		_, err := tx.Exec(`
+			INSERT INTO tool_calls (session_id, message_id, call_id, name, args, output,
+			                        is_error, duration_ms, created_at)
+			VALUES (?1, (SELECT MAX(id) FROM messages WHERE session_id = ?1 AND role = 'assistant'),
+			        ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
+			s.Meta.ID, r.Call.ID, r.Call.Function.Name, r.Call.Function.Arguments, r.Output,
+			r.IsError, duration, now())
+		return err
+	})
+}
+
+// save 在一个事务里写入消息和相关记录，提交成功后才更新内存。
+// 任何一步失败都不会留下只写了一半的数据。
+func (s *Session) save(m llm.Message, related func(tx *sql.Tx, messageID int64) error) error {
+	var calls, callID any // 没有值时存 NULL
+	if len(m.ToolCalls) > 0 {
+		data, err := json.Marshal(m.ToolCalls)
+		if err != nil {
+			return err
+		}
+		calls = string(data)
+	}
+	if m.ToolCallID != "" {
+		callID = m.ToolCallID
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() // 提交之后再调用没有作用
+
+	result, err := tx.Exec(`
+		INSERT INTO messages (session_id, seq, role, content, tool_calls, tool_call_id, created_at)
+		VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE session_id = ?1),
+		        ?2, ?3, ?4, ?5, ?6)`,
+		s.Meta.ID, m.Role, m.Content, calls, callID, now())
+	if err != nil {
+		return err
+	}
+	if related != nil {
+		messageID, err := result.LastInsertId()
+		if err != nil {
+			return err
+		}
+		if err := related(tx, messageID); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		return err
 	}
 	s.Messages = append(s.Messages, m)
 	return nil
 }
 
-func (s *Session) RecordTurn(t Turn) error { return s.write(event{Type: "turn", Turn: &t}) }
-
-func (s *Session) Close() error { return s.file.Close() }
-
-func (s *Session) write(e event) error {
-	e.Time = time.Now()
-	line, err := json.Marshal(e)
-	if err != nil {
-		return err
-	}
-	_, err = s.file.Write(append(line, '\n'))
-	return err
-}
-
-func pathOf(dir, id string) string { return filepath.Join(dir, id+".jsonl") }
+func now() string { return time.Now().UTC().Format(timeLayout) }

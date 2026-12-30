@@ -1,6 +1,6 @@
 # TreeAgent
 
-用 Go 写的最小 coding agent，只依赖标准库。支持 macOS 和 Linux。
+用 Go 写的最小 coding agent。除了 SQLite 驱动，其余只用标准库。支持 macOS 和 Linux。
 
 核心是一个循环：把全部历史发给模型，模型要用工具就在本地执行并把结果交回去，直到模型不再调用工具。
 
@@ -31,14 +31,34 @@ go build -o treeagent .
 
 ## 代码结构
 
+详细讲解见 [docs/index.html](docs/index.html)，下载后用浏览器打开。
+
 | 路径 | 职责 |
 |---|---|
 | `main.go` | 命令行、交互、执行前确认 |
 | `internal/agent` | 主循环和 system prompt |
 | `internal/tools` | `read` / `write` / `edit` / `bash` |
 | `internal/llm` | 模型接口：SSE 解析、重试、超时 |
-| `internal/session` | 会话存储，`~/.treeagent/sessions/*.jsonl` |
+| `internal/session` | 会话存储，表结构见 `schema.sql` |
 | `internal/config` | 配置加载 |
+
+## 持久化
+
+所有会话都在 `~/.treeagent/treeagent.db`，一个 SQLite 文件，四张表：
+
+| 表 | 一行是什么 | 用途 |
+|---|---|---|
+| `sessions` | 一次会话 | 恢复会话时读取 |
+| `messages` | 一条消息 | 恢复会话时读取，按 `seq` 排列就是发给模型的历史 |
+| `tool_calls` | 一次工具调用 | 只用于查看 |
+| `api_turns` | 一次模型请求的 token 和耗时 | 只用于查看 |
+
+字段说明写在 [schema.sql](internal/session/schema.sql) 里。直接查看：
+
+```bash
+sqlite3 ~/.treeagent/treeagent.db .schema
+sqlite3 -box ~/.treeagent/treeagent.db "SELECT seq, role, substr(content, 1, 60) AS content, tool_calls FROM messages WHERE session_id = '<会话 ID>' ORDER BY seq"
+```
 
 ## 安全边界
 

@@ -1,0 +1,977 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TreeAgent 项目讲解</title>
+<style>
+:root {
+  --bg: #f6f5f0;
+  --surface: #fffefb;
+  --surface-2: #efede5;
+  --ink: #1c2620;
+  --ink-2: #43524a;
+  --muted: #6f7f76;
+  --line: #dfdcd0;
+  --accent: #1a7a55;
+  --accent-soft: #e3f1e9;
+  --blue: #2b5f9e;
+  --blue-soft: #e8f0fa;
+  --amber: #a15c07;
+  --amber-soft: #fbefdc;
+  --purple: #6b4aa0;
+  --purple-soft: #f0eaf8;
+  --code-bg: #111815;
+  --code-ink: #dfe9e2;
+  --radius: 14px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1412;
+    --surface: #161d1a;
+    --surface-2: #1c2622;
+    --ink: #e8f0ea;
+    --ink-2: #c2d0c7;
+    --muted: #8ea198;
+    --line: #2a3631;
+    --accent: #4dbb8a;
+    --accent-soft: #173228;
+    --blue: #7fb2ef;
+    --blue-soft: #182838;
+    --amber: #e0a44a;
+    --amber-soft: #33270f;
+    --purple: #b195e8;
+    --purple-soft: #271f39;
+    --code-bg: #0b100e;
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 15.5px/1.78 -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+.toc {
+  position: fixed; inset: 0 auto 0 0; width: 236px;
+  padding: 32px 18px 40px 22px; overflow-y: auto;
+  border-right: 1px solid var(--line); background: var(--bg);
+}
+.toc-title { font-size: 12px; font-weight: 700; letter-spacing: .12em; color: var(--muted); margin: 0 0 12px 10px; text-transform: uppercase; }
+.toc a {
+  display: block; padding: 5px 10px; margin: 1px 0;
+  font-size: 13.5px; color: var(--muted);
+  border-left: 2px solid transparent; border-radius: 0 6px 6px 0;
+  transition: color .15s, background .15s, border-color .15s;
+}
+.toc a:hover { color: var(--ink); text-decoration: none; }
+.toc a.active { color: var(--accent); border-left-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+
+main { margin-left: 236px; padding: 0 30px 90px; }
+.wrap { max-width: 880px; margin: 0 auto; }
+
+.hero { padding: 68px 0 8px; }
+.eyebrow { margin: 0 0 14px; font-size: 12.5px; font-weight: 700; letter-spacing: .14em; color: var(--accent); text-transform: uppercase; }
+h1 {
+  margin: 0; font-family: "Songti SC", "Noto Serif SC", "Source Han Serif SC", Georgia, serif;
+  font-size: clamp(34px, 5vw, 52px); line-height: 1.22; letter-spacing: -.01em; font-weight: 700;
+}
+.lead { margin: 20px 0 0; font-size: 17.5px; line-height: 1.75; color: var(--ink-2); max-width: 700px; }
+.hero-cmd { margin-top: 22px; font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--muted); }
+.hero-cmd b { color: var(--accent); font-weight: 600; }
+
+.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 30px; }
+.stat { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 13px 16px; }
+.stat .num { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.02em; line-height: 1.3; }
+.stat .lbl { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+
+section { margin-top: 60px; scroll-margin-top: 20px; }
+h2 { display: flex; align-items: center; gap: 12px; margin: 0 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -.01em; line-height: 1.35; }
+.sec-no { flex: none; font: 700 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent); background: var(--accent-soft); padding: 3px 9px; border-radius: 999px; }
+h3 { margin: 30px 0 6px; font-size: 17px; font-weight: 650; letter-spacing: -.005em; }
+p { margin: 10px 0; color: var(--ink-2); }
+p.strong, .ink { color: var(--ink); }
+ul, ol { margin: 10px 0; padding-left: 22px; color: var(--ink-2); }
+li { margin: 6px 0; }
+li::marker { color: var(--muted); }
+strong { color: var(--ink); font-weight: 650; }
+hr { border: 0; border-top: 1px solid var(--line); margin: 34px 0; }
+
+code.inline, p code, li code, td code, .step-desc code {
+  font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: var(--surface-2); border: 1px solid var(--line);
+  padding: 1px 6px; border-radius: 5px; color: var(--ink);
+  white-space: nowrap;
+}
+
+.note { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 10px 10px 0; color: var(--ink-2); font-size: 14.5px; }
+.note.warn { border-left-color: var(--amber); background: var(--amber-soft); }
+.note b { display: block; color: var(--ink); margin-bottom: 2px; font-weight: 650; }
+
+.table-wrap { margin: 16px 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13.8px; }
+th { text-align: left; padding: 10px 14px; font-size: 12px; letter-spacing: .05em; color: var(--muted); font-weight: 650; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td { padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; color: var(--ink-2); line-height: 1.65; }
+tr:last-child td { border-bottom: 0; }
+td:first-child { color: var(--ink); }
+td code { white-space: normal; }
+
+figure.code { margin: 16px 0; background: var(--code-bg); border-radius: 12px; overflow: hidden; border: 1px solid rgba(128, 160, 145, .16); }
+.code-head { padding: 8px 16px; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: #8ea99a; border-bottom: 1px solid rgba(255, 255, 255, .07); background: rgba(255, 255, 255, .025); }
+figure.code.wrap pre { white-space: pre-wrap; word-break: break-all; }
+figure.code pre { margin: 0; padding: 15px 18px; overflow-x: auto; font: 12.8px/1.68 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--code-ink); }
+figure.code code { font: inherit; }
+.k { color: #7cc4ff; }
+.s { color: #e6c07b; }
+.c { color: #6f8579; font-style: italic; }
+.n { color: #b5cea8; }
+.t { color: #4ec9b0; }
+
+.arch { display: block; width: 100%; height: auto; margin: 18px 0; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 6px 10px; }
+.arch text { fill: var(--ink); font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif; }
+.arch .t2 { fill: var(--muted); font-size: 10.5px; }
+.arch .lbl { fill: var(--muted); font-size: 10.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.arch .box { fill: var(--surface-2); stroke: var(--line); }
+.arch .agent { fill: var(--accent-soft); stroke: var(--accent); }
+.arch .arr { stroke: var(--muted); stroke-width: 1.4; fill: none; marker-end: url(#arr); }
+.arch .dash { stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 3 4; fill: none; opacity: .55; }
+
+.stepper { margin: 20px 0; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 18px 20px 20px; }
+.step-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.step-count { font: 700 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent); background: var(--accent-soft); padding: 3px 10px; border-radius: 999px; }
+.step-nav { display: flex; gap: 6px; }
+.step-nav button {
+  font: 500 13px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--surface-2); color: var(--ink); cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.step-nav button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.step-nav button:disabled { opacity: .38; cursor: default; }
+.step-title { margin: 14px 0 3px; font-size: 16.5px; font-weight: 650; }
+.step-desc { margin: 0 0 14px; font-size: 14px; color: var(--ink-2); min-height: 3.4em; }
+.msgs { display: flex; flex-direction: column; gap: 7px; border-top: 1px dashed var(--line); padding-top: 14px; }
+.msg { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); font-size: 13.3px; line-height: 1.6; animation: pop .22s ease; }
+@keyframes pop { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.role { flex: none; margin-top: 2px; font: 700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 2px 7px; border-radius: 6px; letter-spacing: .03em; }
+.r-system { background: var(--surface); color: var(--muted); border: 1px solid var(--line); }
+.r-user { background: var(--blue-soft); color: var(--blue); }
+.r-assistant { background: var(--accent-soft); color: var(--accent); }
+.r-tool { background: var(--amber-soft); color: var(--amber); }
+.msg-body { min-width: 0; flex: 1; color: var(--ink-2); white-space: pre-wrap; word-break: break-word; }
+.calls { display: inline-block; margin-top: 3px; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--purple); background: var(--purple-soft); padding: 2px 8px; border-radius: 6px; white-space: nowrap; }
+
+.tool-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 18px 0; }
+.tool { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 15px 18px 16px; }
+.tool h4 { margin: 0 0 8px; font: 650 15px ui-monospace, SFMono-Regular, Menlo, monospace; display: flex; align-items: center; gap: 8px; }
+.tool .ico { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 7px; font: 700 12px ui-monospace, monospace; background: var(--amber-soft); color: var(--amber); }
+.tool.read .ico { background: var(--accent-soft); color: var(--accent); }
+.tool .chip { margin-left: auto; font: 600 10.5px -apple-system, "PingFang SC", sans-serif; padding: 2px 8px; border-radius: 999px; background: var(--amber-soft); color: var(--amber); letter-spacing: .02em; }
+.tool.read .chip { background: var(--accent-soft); color: var(--accent); }
+.tool ul { margin: 0; padding-left: 17px; }
+.tool li { font-size: 13.3px; line-height: 1.65; margin: 4px 0; }
+.tool li code { font-size: 11.8px; }
+
+.pill-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.pill { font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 3px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); color: var(--ink-2); }
+
+.lesson-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 18px 0; }
+.lesson { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 15px 18px; }
+.lesson .no { font: 700 12px ui-monospace, monospace; color: var(--accent); margin-bottom: 4px; }
+.lesson h4 { margin: 0 0 4px; font-size: 15px; font-weight: 650; }
+.lesson p { margin: 0; font-size: 13.5px; line-height: 1.68; }
+
+.read-order { counter-reset: r; list-style: none; padding: 0; margin: 16px 0; }
+.read-order li { counter-increment: r; position: relative; padding: 10px 0 10px 46px; border-bottom: 1px dashed var(--line); font-size: 14.3px; }
+.read-order li:last-child { border-bottom: 0; }
+.read-order li::before {
+  content: counter(r); position: absolute; left: 0; top: 11px;
+  width: 26px; height: 26px; border-radius: 50%;
+  background: var(--accent-soft); color: var(--accent);
+  font: 700 12px ui-monospace, monospace;
+  display: flex; align-items: center; justify-content: center;
+}
+.read-order b { display: block; color: var(--ink); font-weight: 650; }
+
+footer { margin-top: 64px; padding-top: 22px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px 18px; justify-content: space-between; }
+
+@media (max-width: 1020px) {
+  .toc {
+    position: sticky; top: 0; z-index: 10; width: auto; height: auto;
+    display: flex; flex-wrap: wrap; gap: 2px 4px; padding: 10px 16px;
+    border-right: 0; border-bottom: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(8px);
+  }
+  .toc-title { display: none; }
+  .toc a { border-left: 0; border-radius: 999px; padding: 3px 10px; font-size: 12.5px; }
+  .toc a.active { border-left: 0; }
+  main { margin-left: 0; padding: 0 20px 70px; }
+  section { scroll-margin-top: 64px; }
+  .hero { padding-top: 40px; }
+}
+@media (max-width: 720px) {
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tool-grid, .lesson-grid { grid-template-columns: 1fr; }
+  h2 { font-size: 22px; }
+  .step-desc { min-height: 0; }
+}
+</style>
+</head>
+<body>
+
+<aside class="toc" id="toc">
+  <div class="toc-title">TreeAgent 讲解</div>
+  <a href="#what">它是什么</a>
+  <a href="#arch">全局架构</a>
+  <a href="#loop">主循环</a>
+  <a href="#tools">四个工具</a>
+  <a href="#llm">模型客户端</a>
+  <a href="#session">会话存储</a>
+  <a href="#config">配置与安全</a>
+  <a href="#cli">命令行</a>
+  <a href="#tests">测试地图</a>
+  <a href="#lessons">设计要点</a>
+  <a href="#limits">限制与下一步</a>
+  <a href="#reading">怎么读代码</a>
+</aside>
+
+<main>
+<div class="wrap">
+
+  <header class="hero">
+    <p class="eyebrow">TreeAgent · Go · SQLite</p>
+    <h1>一个最小 coding agent<br>是怎么跑起来的</h1>
+    <p class="lead">读代码前先看这张地图。约 1,500 行 Go 代码，核心只有一个循环、四个工具和四张 SQLite 表，其余都是围绕这个循环的工程细节。</p>
+    <p class="hero-cmd"><b>$</b> ./treeagent -C ~/some/repo -p "修好失败的测试"</p>
+    <div class="stats">
+      <div class="stat"><div class="num">1,496</div><div class="lbl">Go 代码行数，不含测试</div></div>
+      <div class="stat"><div class="num">535</div><div class="lbl">测试代码行数</div></div>
+      <div class="stat"><div class="num">4</div><div class="lbl">工具：read / write / edit / bash</div></div>
+      <div class="stat"><div class="num">1</div><div class="lbl">直接依赖：SQLite 驱动</div></div>
+    </div>
+  </header>
+
+  <!-- ============ 01 WHAT ============ -->
+  <section id="what">
+    <h2><span class="sec-no">01</span>它是什么</h2>
+    <p>TreeAgent 是命令行里的一个<strong>编码 agent</strong>：你给一句话任务，它自己读文件、改代码、跑命令、看结果，直到做完或者停下。它是 Patrick Toulme 那个 1,600 行 TypeScript 最小 agent 的 Go 重写，换成了 OpenAI 兼容接口。</p>
+
+    <p>整个项目只依赖三个不变量：</p>
+
+    <div class="note"><b>模型没有记忆</b>每一轮请求都把 system prompt 和<strong>全部历史</strong>重新发过去。所谓“记得前面”，只是历史又被带上了。</div>
+    <div class="note"><b>会话是唯一状态</b>消息先写进 SQLite，再执行动作。进程崩了也能接着聊，因为历史一直在磁盘上。</div>
+    <div class="note"><b>工具失败也是信息</b>工具返回的是 <code>Result{Output, IsError}</code>，不是 Go error。报错会加上 <code>ERROR:</code> 前缀原样交还给模型，让它自己调整。</div>
+
+    <p>它<strong>不是</strong> IDE 插件、不是多 agent 框架，也<strong>没有</strong>沙箱、向量记忆、上下文压缩。看懂这几样“没有”，比看懂它有什么更重要。</p>
+  </section>
+
+  <!-- ============ 02 ARCH ============ -->
+  <section id="arch">
+    <h2><span class="sec-no">02</span>全局架构</h2>
+    <p>六个包，依赖方向是单向的。最核心的一层只有 <code>agent.go</code> 的 <code>Run</code>，它只认 <code>llm.Client</code> 这个接口，不关心背后是谁。正式运行时传入真的 HTTP 客户端，测试时传入一个返回预设回复的假客户端，所以测试不用联网。</p>
+
+    <svg class="arch" viewBox="0 0 680 300" role="img" aria-label="TreeAgent 包依赖与调用关系图">
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M1 1 L9 5 L1 9" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </marker>
+      </defs>
+
+      <rect class="box" x="230" y="12" width="220" height="46" rx="10"/>
+      <text x="340" y="31" text-anchor="middle" font-size="13.5" font-weight="600">main.go</text>
+      <text class="t2" x="340" y="47" text-anchor="middle">CLI · REPL · 执行前确认</text>
+      <line class="arr" x1="340" y1="59" x2="340" y2="96"/>
+      <text class="lbl" x="348" y="83">Run(ctx, prompt)</text>
+
+      <rect class="box agent" x="230" y="100" width="220" height="46" rx="10"/>
+      <text x="340" y="119" text-anchor="middle" font-size="13.5" font-weight="600">internal/agent</text>
+      <text class="t2" x="340" y="135" text-anchor="middle">for 循环 · Hooks · 推进会话</text>
+
+      <path class="arr" d="M280 146 C 230 166, 160 166, 118 194"/>
+      <text class="lbl" x="124" y="173">Chat()</text>
+      <line class="arr" x1="340" y1="146" x2="340" y2="194"/>
+      <text class="lbl" x="348" y="173">Execute()</text>
+      <path class="arr" d="M400 146 C 460 166, 530 166, 568 194"/>
+      <text class="lbl" x="522" y="173">Append…()</text>
+
+      <rect class="box" x="486" y="100" width="170" height="46" rx="10"/>
+      <text x="571" y="119" text-anchor="middle" font-size="13.5" font-weight="600">config.go</text>
+      <text class="t2" x="571" y="135" text-anchor="middle">env / 文件 0600</text>
+      <path class="arr" d="M450 35 C 530 35, 571 55, 571 96"/>
+      <text class="lbl" x="556" y="50">Load()</text>
+
+      <rect class="box" x="20" y="196" width="190" height="46" rx="10"/>
+      <text x="115" y="215" text-anchor="middle" font-size="13.5" font-weight="600">llm · openai.go</text>
+      <text class="t2" x="115" y="231" text-anchor="middle">SSE 解析 · 重试 · 超时</text>
+
+      <rect class="box" x="245" y="196" width="190" height="46" rx="10"/>
+      <text x="340" y="215" text-anchor="middle" font-size="13.5" font-weight="600">tools · bash.go</text>
+      <text class="t2" x="340" y="231" text-anchor="middle">read · write · edit · bash</text>
+
+      <rect class="box" x="470" y="196" width="190" height="46" rx="10"/>
+      <text x="565" y="215" text-anchor="middle" font-size="13.5" font-weight="600">internal/session</text>
+      <text class="t2" x="565" y="231" text-anchor="middle">SQLite · 四张表</text>
+
+      <line class="dash" x1="115" y1="242" x2="115" y2="258"/>
+      <line class="dash" x1="340" y1="242" x2="340" y2="258"/>
+      <line class="dash" x1="565" y1="242" x2="565" y2="258"/>
+      <text class="lbl" x="115" y="274" text-anchor="middle">模型 HTTP 接口（流式）</text>
+      <text class="lbl" x="340" y="274" text-anchor="middle">工作目录 · 文件 · bash 子进程</text>
+      <text class="lbl" x="565" y="274" text-anchor="middle">~/.treeagent/treeagent.db</text>
+    </svg>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>路径</th><th>行数</th><th>职责</th><th>它调谁</th></tr></thead>
+      <tbody>
+        <tr><td><code>main.go</code></td><td>314</td><td>命令行参数、REPL、执行前确认、终端输出</td><td>agent · llm · session · tools · config</td></tr>
+        <tr><td><code>internal/agent</code></td><td>190</td><td>主循环、system prompt、Hooks 接口</td><td>llm(接口) · tools · session</td></tr>
+        <tr><td><code>internal/tools</code></td><td>373</td><td>工具声明与四个工具的实现</td><td>llm(类型) · config</td></tr>
+        <tr><td><code>internal/llm</code></td><td>262</td><td>消息/请求类型 + OpenAI 兼容的 SSE 客户端</td><td>仅标准库</td></tr>
+        <tr><td><code>internal/session</code></td><td>257</td><td>会话的创建、追加、恢复，另有 57 行 <code>schema.sql</code></td><td>llm(类型) · SQLite 驱动</td></tr>
+        <tr><td><code>internal/config</code></td><td>100</td><td>加载 key / base URL / 模型名</td><td>仅标准库</td></tr>
+      </tbody>
+    </table></div>
+    <p style="font-size:13px;color:var(--muted)">注：<code>tools</code> 里还有一处 <code>config.EnvAPIKey</code>，用来在 bash 子进程环境里剔除密钥。</p>
+  </section>
+
+  <!-- ============ 03 LOOP ============ -->
+  <section id="loop">
+    <h2><span class="sec-no">03</span>主循环</h2>
+    <p>先不急看代码：用一个简化例子把一轮轮消息走一遍。点「下一步」，观察 <strong>消息历史是怎么长出来的</strong>——每次请求模型时，发出去的都是当前这份完整列表。</p>
+
+    <div class="stepper" id="stepper">
+      <div class="step-top">
+        <span class="step-count" id="step-count">1 / 8</span>
+        <div class="step-nav">
+          <button id="step-prev" type="button">上一步</button>
+          <button id="step-next" type="button">下一步</button>
+          <button id="step-reset" type="button">重来</button>
+        </div>
+      </div>
+      <div class="step-title" id="step-title"></div>
+      <p class="step-desc" id="step-desc"></p>
+      <div class="msgs" id="step-msgs"></div>
+    </div>
+
+    <p>把交互图收成代码，就是 <code>agent.go</code> 里的这一段（省略了统计和部分错误处理）：</p>
+
+    <figure class="code">
+      <div class="code-head">internal/agent/agent.go · Run() 骨架</div>
+<pre><code>for out.Steps &lt; a.MaxSteps {
+    out.Steps++
+
+    // 1. 每轮都发送 system prompt 和全部历史，模型本身没有记忆
+    messages := append([]llm.Message{{Role: "system", Content: s.Meta.SystemPrompt}}, s.Messages...)
+    resp, err := a.Client.Chat(ctx, llm.Request{
+        Model: s.Meta.Model, Messages: messages, Tools: tools.Specs(),
+    }, a.Hooks.OnText)
+    if err != nil { return out, err }
+
+    // 2. 先保存模型消息，再执行工具
+    calls := resp.Message.ToolCalls
+    badArgs := sanitizeArgs(calls)
+    if err := s.AppendReply(resp.Message, session.Turn{ ... }); err != nil { return out, err }
+
+    // 3. 没有工具调用就是结束，不看 finish_reason
+    if len(calls) == 0 { ...; return out, nil }
+
+    // 4. 按顺序执行，每个调用都必须有一条对应的 tool 结果
+    for i, call := range calls {
+        result, elapsed := a.runTool(ctx, s.Meta.CWD, call.Function, badArgs[i])
+        content := result.Output
+        if result.IsError { content = "ERROR: " + content }
+        if err := s.AppendToolResult(session.ToolRun{
+            Call: call, Output: content, IsError: result.IsError, Duration: elapsed,
+        }); err != nil {
+            return out, err
+        }
+    }
+}</code></pre>
+    </figure>
+
+    <h3>四个容易被忽略的细节</h3>
+    <div class="note"><b>结束看“有没有 tool_calls”，不看 finish_reason</b>各家接口的 finish_reason 取值不可靠，有的在调用工具时也返回 <code>stop</code>。只有 <code>len(calls) == 0</code> 才算正常结束；若 <code>finish_reason == "length"</code>，额外标记回答被截断。</div>
+    <div class="note"><b>模型一次回复可以请求多个工具，TreeAgent 逐个执行</b>一条 assistant 消息里的 <code>tool_calls</code> 是数组。每个调用都必须写回一条 <code>role:"tool"</code>、<code>tool_call_id</code> 对应的消息，少一条下一轮请求就会被接口拒绝。目前没有并发。</div>
+    <div class="note"><b>坏参数绝不能进历史</b><code>sanitizeArgs</code> 在保存模型消息前，把不是合法 JSON 的 <code>arguments</code> 换成 <code>{}</code>，原坏串只放进给模型的错误文本里。否则这段坏历史之后每轮都会被重发，可能让整个会话持续失败。</div>
+    <div class="note"><b>崩溃后也能续上</b>如果上次在“模型已请求工具、结果还没写回”时崩溃，下次 <code>Run</code> 开头会调用 <code>closeDanglingCalls</code>，为缺失结果的调用补一条 <code>ERROR: the agent stopped during this call</code>，保证历史合法。</div>
+  </section>
+
+  <!-- ============ 04 TOOLS ============ -->
+  <section id="tools">
+    <h2><span class="sec-no">04</span>四个工具</h2>
+    <p>模型看不到 Go 代码，只看到 <code>tools.Specs()</code> 里的 JSON Schema。所以<strong>描述写得好不好，直接决定模型会不会正确调用</strong>。工具实现统一签名：<code>Execute(ctx, cwd, name, rawArgs) Result</code>，相对路径以会话的 cwd 为基准。</p>
+
+    <div class="tool-grid">
+      <div class="tool read">
+        <h4><span class="ico">R</span>read<span class="chip">只读 · 免确认</span></h4>
+        <ul>
+          <li>目标是目录就排序列目录（目录名后加 <code>/</code>）；是文件就输出 <code>行号: 内容</code>。</li>
+          <li><code>offset</code> 从 1 开始；默认返回 200 行，上限 1000 行。</li>
+          <li>单行超过 2000 字符截断；前 8KB 含 NUL 字节判为二进制拒绝读取。</li>
+          <li>还有后续内容时末尾提示 <code>use offset=N to continue</code>，空文件给 <code>(empty file)</code>。</li>
+        </ul>
+      </div>
+      <div class="tool">
+        <h4><span class="ico">W</span>write<span class="chip">需确认</span></h4>
+        <ul>
+          <li>自动创建父目录，全量覆盖写；返回字节数。</li>
+          <li><code>content</code> 用指针 <code>*string</code>：区分“没传”（报错）和“写空文件”（合法）。</li>
+          <li>不会保留原内容，重写整个文件是它的语义。</li>
+        </ul>
+      </div>
+      <div class="tool">
+        <h4><span class="ico">E</span>edit<span class="chip">需确认</span></h4>
+        <ul>
+          <li><strong>宁可失败也不猜</strong>：<code>old_string</code> 匹配 0 次报错；匹配多次且没设 <code>replace_all</code> 也报错，让模型补上下文。</li>
+          <li>字面替换，不是正则：<code>$1</code>、<code>$&amp;</code> 不会被展开。</li>
+          <li>文件不存在时提示改用 write；<code>old_string</code> 为空或新旧相同都拒绝。</li>
+        </ul>
+      </div>
+      <div class="tool">
+        <h4><span class="ico">$</span>bash<span class="chip">需确认</span></h4>
+        <ul>
+          <li><code>bash -c</code> 在工作目录执行，每次都是新 shell，无状态。</li>
+          <li>默认 30 秒、上限 120 秒；<strong>独立进程组</strong>，超时用 SIGKILL 杀掉整组子进程。</li>
+          <li><code>WaitDelay</code> 1 秒：后台进程占着管道时，bash 退出后不会卡住。</li>
+          <li>退出码非 0 <strong>不算</strong>工具错误，作为正常信息交给模型判断。</li>
+          <li>stdout / stderr 各最多 16,000 字节，保留头尾、中间标注省略量。</li>
+          <li>子进程环境剔除 <code>TREEAGENT_API_KEY</code>，防止 <code>env</code> 之类命令泄漏。</li>
+        </ul>
+      </div>
+    </div>
+
+    <p>两段值得细看的实现：</p>
+
+    <figure class="code">
+      <div class="code-head">internal/tools/tools.go · edit()</div>
+<pre><code>// 宁可失败也不猜：让模型补充上下文后重试
+count := strings.Count(string(data), a.OldString)
+if count == 0 {
+    return fail("old_string not found in %s", a.Path)
+}
+if count &gt; 1 &amp;&amp; !a.ReplaceAll {
+    return fail("old_string matched %d times in %s; add surrounding context or set replace_all", count, a.Path)
+}
+// strings.ReplaceAll 是字面替换，$1 不会被当成引用展开
+updated := strings.ReplaceAll(string(data), a.OldString, *a.NewString)</code></pre>
+    </figure>
+
+    <figure class="code">
+      <div class="code-head">internal/tools/bash.go · 超时与进程组</div>
+<pre><code>cmd := exec.CommandContext(runCtx, "bash", "-c", a.Command)
+cmd.Dir = cwd
+cmd.Env = envWithoutKey()
+// 独立进程组：超时或中断时连同子进程一起结束，而不只是 bash 自己
+cmd.SysProcAttr = &amp;syscall.SysProcAttr{Setpgid: true}
+cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+// 后台进程可能一直占着管道，bash 退出后最多再等这么久
+cmd.WaitDelay = time.Second
+err := cmd.Run()</code></pre>
+    </figure>
+
+    <p><code>NeedsApproval(name)</code> 的定义只有一句：<code>return name != "read"</code>。未知工具也按“需要确认”处理。</p>
+  </section>
+
+  <!-- ============ 05 LLM ============ -->
+  <section id="llm">
+    <h2><span class="sec-no">05</span>模型客户端</h2>
+    <p>这一层把 OpenAI 兼容的 <code>/chat/completions</code> 流式响应当成唯一依赖。agent 只认一个接口：</p>
+
+    <figure class="code">
+      <div class="code-head">internal/llm/llm.go · 唯一的模型接口</div>
+<pre><code>type Client interface {
+    Chat(ctx context.Context, req Request, onText func(string)) (Response, error)
+}</code></pre>
+    </figure>
+
+    <h3>为什么自己解析 SSE</h3>
+    <ul>
+      <li><strong>只支持流式</strong>：使用的网关强制 <code>stream: true</code>，并且 <code>tool_calls</code> 的参数会按 <code>index</code> 切成多个分片陆续到达，流结束时才能拼出完整 JSON。</li>
+      <li><strong>按 index 拼接</strong>：先按需扩容占位，避免第 1 个 index 比第 0 个先到时丢数据；<code>name</code> 和 <code>arguments</code> 都是累加。</li>
+      <li><strong>用 Reader 不用 Scanner</strong>：单行 SSE 可能超过 Scanner 默认 64KB 上限。</li>
+      <li><strong>截断检测</strong>：既没收到 <code>[DONE]</code> 也没有 <code>finish_reason</code>，说明连接提前断了、工具参数可能只有一半——直接报错，绝不执行。</li>
+    </ul>
+
+    <figure class="code">
+      <div class="code-head">internal/llm/openai.go · applyChunk() 拼接工具调用</div>
+<pre><code>for _, part := range choice.Delta.ToolCalls {
+    if part.Index &lt; 0 || part.Index &gt;= maxToolCalls {
+        return fmt.Errorf("工具调用 index 越界: %d", part.Index)
+    }
+    for len(out.Message.ToolCalls) &lt;= part.Index {
+        out.Message.ToolCalls = append(out.Message.ToolCalls, ToolCall{Type: "function"})
+    }
+    call := &amp;out.Message.ToolCalls[part.Index]
+    if part.ID != "" { call.ID = part.ID }
+    call.Function.Name += part.Function.Name
+    call.Function.Arguments += part.Function.Arguments
+}</code></pre>
+    </figure>
+
+    <h3>重试与超时</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>情况</th><th>行为</th></tr></thead>
+      <tbody>
+        <tr><td>网络错误 / 429 / 5xx，且流还没开始</td><td>最多试 3 次，两次重试前分别等 1 秒和 2 秒</td></tr>
+        <tr><td>400 / 401 等客户端错误</td><td>不重试，直接把响应体前 2KB 带进错误返回</td></tr>
+        <tr><td>流已开始后中断</td><td><strong>不重试</strong>。已经向终端输出过文本，重试会重复输出，还会掩盖问题</td></tr>
+        <tr><td>连续 2 分钟收不到任何数据</td><td><code>context.WithCancelCause</code> 取消请求，错误为“模型接口 2m0s 内没有返回数据”；每读到一行就重置计时器</td></tr>
+        <tr><td>流内出现 <code>error</code> 或 <code>msg</code> 字段</td><td>当作错误返回，不静默忽略</td></tr>
+      </tbody>
+    </table></div>
+
+    <p>文本通过 <code>onText</code> 回调边到边打印；<code>Response</code> 里保留 <code>Message</code>（含完整 <code>ToolCalls</code>）、<code>FinishReason</code> 和 <code>Usage</code>，供主循环保存和统计。</p>
+  </section>
+
+  <!-- ============ 06 SESSION ============ -->
+  <section id="session">
+    <h2><span class="sec-no">06</span>会话存储</h2>
+    <p>所有会话都存在一个 SQLite 文件里：<code>~/.treeagent/treeagent.db</code>，只有你自己可读写。里面有四张表：</p>
+
+    <svg class="arch" viewBox="0 0 680 236" role="img" aria-label="四张表的关系：一个会话有多条消息，一条 assistant 消息对应一次模型请求和零到多次工具调用">
+      <rect class="box agent" x="16" y="62" width="180" height="92" rx="10"/>
+      <text x="106" y="84" text-anchor="middle" font-size="13.5" font-weight="600">sessions</text>
+      <text class="t2" x="106" y="104" text-anchor="middle">一次会话一行</text>
+      <text class="t2" x="106" y="121" text-anchor="middle">标题 · 模型 · 工作目录</text>
+      <text class="t2" x="106" y="138" text-anchor="middle">system prompt</text>
+
+      <rect class="box agent" x="252" y="62" width="180" height="92" rx="10"/>
+      <text x="342" y="84" text-anchor="middle" font-size="13.5" font-weight="600">messages</text>
+      <text class="t2" x="342" y="104" text-anchor="middle">一条消息一行</text>
+      <text class="t2" x="342" y="121" text-anchor="middle">seq · role · content</text>
+      <text class="t2" x="342" y="138" text-anchor="middle">tool_calls · tool_call_id</text>
+
+      <rect class="box" x="488" y="14" width="180" height="80" rx="10"/>
+      <text x="578" y="36" text-anchor="middle" font-size="13.5" font-weight="600">tool_calls</text>
+      <text class="t2" x="578" y="56" text-anchor="middle">一次工具调用一行</text>
+      <text class="t2" x="578" y="73" text-anchor="middle">参数 · 输出 · 是否失败 · 耗时</text>
+
+      <rect class="box" x="488" y="122" width="180" height="80" rx="10"/>
+      <text x="578" y="144" text-anchor="middle" font-size="13.5" font-weight="600">api_turns</text>
+      <text class="t2" x="578" y="164" text-anchor="middle">一次模型请求一行</text>
+      <text class="t2" x="578" y="181" text-anchor="middle">token · 耗时 · 结束原因</text>
+
+      <line class="arr" x1="196" y1="108" x2="248" y2="108"/>
+      <text class="lbl" x="222" y="99" text-anchor="middle">1 : 多</text>
+      <path class="arr" d="M432 92 C 458 92, 458 54, 484 54"/>
+      <text class="lbl" x="452" y="50" text-anchor="middle">1 : 多</text>
+      <path class="arr" d="M432 124 C 458 124, 458 162, 484 162"/>
+      <text class="lbl" x="452" y="176" text-anchor="middle">1 : 1</text>
+
+      <text class="t2" x="224" y="224" text-anchor="middle">绿色：恢复会话时要读</text>
+      <text class="t2" x="578" y="224" text-anchor="middle">灰色：只写不读，供你查看</text>
+    </svg>
+
+    <p><strong>真正影响运行的只有前两张表。</strong>后两张里的记录删掉也能继续对话，它们的作用是让你事后能查：调了什么工具、花了多少 token。右侧两条连线都从 assistant 消息出发，因为工具调用和模型请求都对应着模型的某一次回复。</p>
+
+    <h3>messages 表就是发给模型的历史</h3>
+    <p>上面演示的那个任务，存下来是这 9 行：</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>seq</th><th>role</th><th>content</th><th>tool_calls</th><th>tool_call_id</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>user</td><td>测试挂了，修好它，不要改测试</td><td>NULL</td><td>NULL</td></tr>
+        <tr><td>2</td><td>assistant</td><td>先跑一下测试看看。</td><td>[bash]</td><td>NULL</td></tr>
+        <tr><td>3</td><td>tool</td><td>exit_code: 1 …</td><td>NULL</td><td>call_a</td></tr>
+        <tr><td>4</td><td>assistant</td><td>（空）</td><td>[read]</td><td>NULL</td></tr>
+        <tr><td>5</td><td>tool</td><td>1: package demo …</td><td>NULL</td><td>call_b</td></tr>
+        <tr><td>6</td><td>assistant</td><td>问题找到了 …</td><td>[edit, bash]</td><td>NULL</td></tr>
+        <tr><td>7</td><td>tool</td><td>replaced 1 occurrence(s) …</td><td>NULL</td><td>call_c</td></tr>
+        <tr><td>8</td><td>tool</td><td>exit_code: 0 …</td><td>NULL</td><td>call_d</td></tr>
+        <tr><td>9</td><td>assistant</td><td>已修复 Average …</td><td>NULL</td><td>NULL</td></tr>
+      </tbody>
+    </table></div>
+    <p>为了好读，表里的 <code>tool_calls</code> 只写了工具名，实际存的是包含 ID、名字和参数的 JSON 数组。按 <code>seq</code> 读出这些行，前面加上 <code>sessions</code> 里的 system prompt，就是下一次请求的 <code>messages</code>。</p>
+
+    <figure class="code">
+      <div class="code-head">internal/session/schema.sql · messages 表</div>
+<pre><code>CREATE TABLE IF NOT EXISTS messages (
+  -- 对话历史，一条消息一行。按 seq 读出来就是下次发给模型的 messages 数组
+  id           INTEGER PRIMARY KEY,
+  session_id   TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  seq          INTEGER NOT NULL,   -- 会话内的顺序，从 1 开始
+  role         TEXT NOT NULL,      -- user | assistant | tool
+  content      TEXT NOT NULL,      -- 正文。role=tool 时是工具输出
+  tool_calls   TEXT,               -- 仅 assistant：请求调用的工具，JSON 数组
+  tool_call_id TEXT,               -- 仅 tool：回答的是哪个调用
+  created_at   TEXT NOT NULL,
+  UNIQUE (session_id, seq)
+);</code></pre>
+    </figure>
+
+    <h3>哪些东西没有存</h3>
+    <ul>
+      <li><strong>API key 和接口地址</strong>：只在配置文件或环境变量里。</li>
+      <li><strong>每次请求的完整 JSON</strong>：它基本就是 system prompt 加之前的消息，每轮都存会重复很多遍。</li>
+      <li><strong>工具声明</strong>：写在代码的 <code>tools.Specs()</code> 里，恢复旧会话时用的是当前版本。</li>
+      <li><strong>模型的思考过程</strong>：接口如果单独返回思考内容，解析时会忽略。</li>
+    </ul>
+
+    <h3>怎么保证不存坏</h3>
+    <ul>
+      <li><strong>一起成功，一起失败</strong>：消息和对应的 <code>tool_calls</code>、<code>api_turns</code> 记录在同一个事务里写入，提交成功后才更新内存。</li>
+      <li><strong>补全悬空调用</strong>：如果在工具执行途中崩溃，恢复会话后由 <code>closeDanglingCalls</code> 补一条错误结果，否则接口会拒绝这段历史。</li>
+      <li><strong>可以同时开多个</strong>：几个 treeagent 一起写时会排队等待，最多等 5 秒。</li>
+    </ul>
+
+    <figure class="code">
+      <div class="code-head">internal/session/session.go · save() 骨架</div>
+<pre><code>tx, err := s.db.Begin()
+if err != nil { return err }
+defer tx.Rollback()   // 提交之后再调用没有作用
+
+result, err := tx.Exec("INSERT INTO messages ...")
+if err != nil { return err }
+if related != nil {   // 写入对应的 tool_calls 或 api_turns 记录
+    messageID, err := result.LastInsertId()
+    if err != nil { return err }
+    if err := related(tx, messageID); err != nil { return err }
+}
+if err := tx.Commit(); err != nil { return err }
+s.Messages = append(s.Messages, m)   // 数据库成功了，才更新内存</code></pre>
+    </figure>
+
+    <h3>自己打开看</h3>
+    <figure class="code wrap">
+      <div class="code-head">终端 · 把 &lt;会话 ID&gt; 换成 ./treeagent sessions 列出的 ID</div>
+<pre><code>sqlite3 ~/.treeagent/treeagent.db .schema
+
+sqlite3 -box ~/.treeagent/treeagent.db "SELECT seq, role, substr(content,1,30) AS content, json_array_length(tool_calls) AS calls FROM messages WHERE session_id='&lt;会话 ID&gt;' ORDER BY seq"
+
+sqlite3 -box ~/.treeagent/treeagent.db "SELECT message_id, prompt_tokens, completion_tokens FROM api_turns WHERE session_id='&lt;会话 ID&gt;'"</code></pre>
+    </figure>
+    <p>看最后一条命令的 <code>prompt_tokens</code>：每次请求都会变大，因为全部历史都重发了一遍。</p>
+  </section>
+
+  <!-- ============ 07 CONFIG ============ -->
+  <section id="config">
+    <h2><span class="sec-no">07</span>配置与安全</h2>
+    <p>三个配置项，缺一不可：</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>变量</th><th>含义</th><th>备注</th></tr></thead>
+      <tbody>
+        <tr><td><code>TREEAGENT_API_KEY</code></td><td>接口密钥</td><td>没有对应的启动参数，避免留在 shell 历史里</td></tr>
+        <tr><td><code>TREEAGENT_BASE_URL</code></td><td>接口前缀</td><td>程序自动拼 <code>/chat/completions</code></td></tr>
+        <tr><td><code>TREEAGENT_MODEL</code></td><td>默认模型</td><td>启动参数 <code>-model</code> 可覆盖；恢复旧会话时沿用会话里的模型</td></tr>
+      </tbody>
+    </table></div>
+
+    <p>优先级：<strong><code>-model</code> 参数 &gt; 环境变量 &gt; <code>~/.treeagent/env</code></strong>。配置文件在仓库之外，且必须权限 600，否则程序拒绝启动。</p>
+
+    <figure class="code">
+      <div class="code-head">internal/config/config.go · 优先级与权限检查</div>
+<pre><code>get := func(key string) string {
+    if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+        return v
+    }
+    return values[key]   // 文件里的值只在这个函数里用，不写回进程环境
+}
+...
+if info.Mode().Perm()&amp;0o077 != 0 {
+    return nil, fmt.Errorf("%s 含密钥但其他用户可访问，请执行 chmod 600 %s", path, path)
+}</code></pre>
+    </figure>
+
+    <div class="note warn"><b>安全边界要心里有数</b>没有沙箱。工具以当前用户的权限运行，可以访问工作目录以外的文件，也包括 <code>~/.treeagent/env</code>。bash 剔除 <code>TREEAGENT_API_KEY</code> 只能防止子进程“被动继承”，阻止不了模型主动执行 <code>cat ~/.treeagent/env</code>。所以 <code>-y</code>（跳过全部确认）只在信任的目录和任务里用。</div>
+
+    <p>审批流程在 <code>main.go</code>：需要确认的工具会先打印<strong>完整改动</strong>（write 显示全部内容，edit 显示 <code>-</code>/<code>+</code> 前后文本，bash 显示完整命令），并且把不可打印字符转义成 <code>\uXXXX</code>——防止终端转义序列覆盖屏幕、伪装真实命令。默认拒绝，只有输入 <code>y</code> 或 <code>yes</code> 才执行。</p>
+  </section>
+
+  <!-- ============ 08 CLI ============ -->
+  <section id="cli">
+    <h2><span class="sec-no">08</span>命令行</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>参数 / 模式</th><th>作用</th></tr></thead>
+      <tbody>
+        <tr><td>（无参数）</td><td>交互模式：输入任务，<code>/quit</code> 退出；同一会话里可以持续追问</td></tr>
+        <tr><td><code>-p "任务"</code></td><td>执行一个任务后退出</td></tr>
+        <tr><td><code>-s &lt;ID&gt;</code></td><td>恢复历史会话，沿用原来的 cwd 和模型</td></tr>
+        <tr><td><code>sessions</code></td><td>列出历史会话（ID、时间、目录、标题）</td></tr>
+        <tr><td><code>-C dir</code></td><td>指定工作目录，默认当前目录</td></tr>
+        <tr><td><code>-model name</code></td><td>覆盖配置文件里的模型</td></tr>
+        <tr><td><code>-max-steps N</code></td><td>单个任务最多请求模型几次，默认 20</td></tr>
+        <tr><td><code>-y</code></td><td>跳过所有执行前确认（write / edit / bash）</td></tr>
+      </tbody>
+    </table></div>
+
+    <ul>
+      <li><strong>会话延迟创建</strong>：交互模式下直到第一个任务才创建会话，不留空文件。</li>
+      <li><strong>单一 stdin 读取 goroutine</strong>：任务输入和 <code>y/N</code> 确认共用一个 channel，避免两处同时读标准输入；等待确认时用 <code>select</code> 同时监听 <code>ctx.Done()</code>，所以卡在确认提示时按 Ctrl-C 也能立刻退出。</li>
+      <li><strong>Ctrl-C</strong>：<code>signal.NotifyContext</code> 取消当前任务；正在运行的 bash 随 ctx 一起被杀，未执行的调用收到 interrupted 结果，历史仍然完整可恢复。</li>
+      <li><strong>输出分流</strong>：模型文本走 stdout，状态、确认、统计走 stderr，重定向时不会混在一起。每个任务结束打印 <code>[n 步 | n 次工具调用 | n tokens]</code>。</li>
+    </ul>
+  </section>
+
+  <!-- ============ 09 TESTS ============ -->
+  <section id="tests">
+    <h2><span class="sec-no">09</span>测试地图</h2>
+    <p>每个包的测试就是它的行为说明书。全部离线运行，不碰网络：<code>agent</code> 用 <code>scripted</code> 假客户端按顺序返回预设回复，<code>llm</code> 用 <code>httptest</code> 起本地服务模拟 SSE，<code>session</code> 用临时目录里的真实 SQLite 文件。</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>包</th><th>行数</th><th>覆盖的场景</th></tr></thead>
+      <tbody>
+        <tr><td><code>tools</code></td><td>120</td><td>schema 是合法 JSON；read 分页、越界、列目录；write 空内容与缺 <code>content</code>；edit 不猜且 <code>$1</code> 按字面替换；bash 退出码、超时杀子进程、后台进程不挂起、输出截断、密钥不进子进程环境</td></tr>
+        <tr><td><code>llm</code></td><td>103</td><td>并行 tool_calls 分片拼接；只对 5xx 重试、4xx 不重试；无结束标记的截断流报错；空闲超时</td></tr>
+        <tr><td><code>agent</code></td><td>139</td><td>工具结果回传后的消息顺序（system,user,assistant,tool,tool）；未批准不执行；坏参数不污染历史；步数上限；中断与崩溃恢复</td></tr>
+        <tr><td><code>session</code></td><td>121</td><td>关闭再打开后内容一致；写入失败不留半截数据；多个连接同时写不冲突；库文件权限 0600；会话不存在时报错</td></tr>
+        <tr><td><code>config</code></td><td>52</td><td>环境变量覆盖文件；文件值不写进进程环境；缺配置与权限过宽报错</td></tr>
+      </tbody>
+    </table></div>
+    <figure class="code">
+      <div class="code-head">终端</div>
+<pre><code>go test -race ./...</code></pre>
+    </figure>
+  </section>
+
+  <!-- ============ 10 LESSONS ============ -->
+  <section id="lessons">
+    <h2><span class="sec-no">10</span>设计要点</h2>
+    <p>如果只记五件事，记这五条。做自己的 agent 时，它们比具体代码更值得带走。</p>
+    <div class="lesson-grid">
+      <div class="lesson"><div class="no">01</div><h4>状态都在数据库</h4><p>内存里的消息列表只是数据库的副本。先存模型的回复，再执行工具，进程随时退出都能恢复。</p></div>
+      <div class="lesson"><div class="no">02</div><h4>依赖最小接口</h4><p>agent 只认 <code>llm.Client</code> 的 <code>Chat</code>。换模型只增改一个实现，主循环和测试一条不动。</p></div>
+      <div class="lesson"><div class="no">03</div><h4>工具是纯函数</h4><p><code>Execute(ctx, cwd, name, args) → Result</code>，无隐藏状态、无全局变量；错误也是返回值，所以好测。</p></div>
+      <div class="lesson"><div class="no">04</div><h4>宁可失败不猜</h4><p>edit 不模糊匹配；流缺结束标记不执行半个参数；坏 JSON 不进历史。把歧义交回给模型，而不是替它做决定。</p></div>
+      <div class="lesson"><div class="no">05</div><h4>为真实故障设计</h4><p>超时杀整组进程、事务写入、补悬空调用、空闲计时器、密钥不进子进程——这些都不在“正常流程”里，却决定它能不能日常用。</p></div>
+      <div class="lesson"><div class="no">06</div><h4>与 TS 原版对照</h4><p>同样是“循环 + 四工具”。差异在工程取舍：流式 SSE 替非流式、OpenAI 兼容替 Gemini、手写客户端替官方 SDK。两边都用 SQLite 四张表，但这里把消息拆成了列，也不保存每次请求的完整 JSON。</p></div>
+    </div>
+  </section>
+
+  <!-- ============ 11 LIMITS ============ -->
+  <section id="limits">
+    <h2><span class="sec-no">11</span>限制与下一步</h2>
+    <div class="table-wrap"><table>
+      <thead><tr><th>当前限制</th><th>影响</th><th>可能的方向</th></tr></thead>
+      <tbody>
+        <tr><td>没有沙箱 / 路径边界</td><td>agent 可读写当前用户能访问的任意文件</td><td>限制在 cwd 内、只读根、macOS seatbelt 或容器</td></tr>
+        <tr><td>每轮重发全部历史</td><td>长会话 token 线性增长，迟早超上下文窗口</td><td>上下文压缩 / 摘要、保留最近 N 轮、工具输出再收紧</td></tr>
+        <tr><td>工具串行执行</td><td>同一轮多个 tool_calls 只能一个个来</td><td>只读工具并行，写类仍串行</td></tr>
+        <tr><td>任务只能单行输入</td><td>粘贴多行会被拆成多次输入</td><td>多行输入模式、<code>-f</code> 从文件读 prompt</td></tr>
+        <tr><td>没有 <code>/goal</code> 与子 agent</td><td>长任务到步数上限要人工说“继续”</td><td>带评估器的目标循环、token 预算、子任务委派</td></tr>
+        <tr><td>只支持 OpenAI 兼容格式</td><td>换别的协议要重写解析和消息类型</td><td>保留 <code>llm.Client</code>，增加其他 provider 实现</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============ 12 READING ============ -->
+  <section id="reading">
+    <h2><span class="sec-no">12</span>怎么读代码</h2>
+    <p>按调用链读，不要从 <code>main.go</code> 第一行开始逐行啃。</p>
+    <ol class="read-order">
+      <li><b>main.go 的 run() 和 app.handle()</b>看程序怎么组装各部件、怎么把确认函数塞进 <code>Hooks.Approve</code>。其余是终端输出，可以略读。</li>
+      <li><b>internal/agent/agent.go 的 Run()</b>全文 60 行左右，这就是 agent 本身。先读它，再回头补细节。</li>
+      <li><b>internal/tools/tools.go 的 Specs() 和四个函数</b>先看模型拿到的说明书，再看实现为什么这么严格。</li>
+      <li><b>internal/session/schema.sql，再看 session.go 的 save()</b>先从表结构弄清存了什么，再看一条消息怎么在事务里写进去。</li>
+      <li><b>internal/llm/openai.go</b>SSE 分片拼接、重试时机、空闲超时。细节多但模式固定，可以需要时再查。</li>
+      <li><b>internal/config/config.go</b>一分钟读完：优先级和 0600 权限检查。</li>
+    </ol>
+    <div class="note">每改一处，先跑 <code>go test -race ./...</code>。测试里的场景名就是行为约束，比注释更可靠。</div>
+  </section>
+
+  <footer>
+    <span>TreeAgent 项目讲解</span>
+    <span><a href="https://github.com/treemakerli/TreeAgent">github.com/treemakerli/TreeAgent</a> · 2026-12-31</span>
+  </footer>
+
+</div>
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  function esc(s) {
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  // ---- 轻量 Go 语法高亮（作用于已转义的 pre code 的 textContent） ----
+  var CODE_RE = /(\/\/[^\n]*|-- [^\n]*)|("(?:[^"\\\n]|\\.)*")|(`(?:[^`\\]|\\.)*`)|('(?:[^'\\\n]|\\.)*')|(\b(?:func|package|import|type|struct|interface|map|chan|var|const|for|range|if|else|switch|case|default|return|defer|go|select|break|continue|nil|true|false)\b)|(\b\d+(?:\.\d+)?\b)|(\b[A-Z][A-Za-z0-9_]*\b)/g;
+
+  function highlight(el) {
+    var src = el.textContent;
+    var out = '', last = 0, m;
+    CODE_RE.lastIndex = 0;
+    while ((m = CODE_RE.exec(src)) !== null) {
+      out += esc(src.slice(last, m.index));
+      var t = esc(m[0]);
+      if (m[1]) out += '<span class="c">' + t + '</span>';
+      else if (m[2] || m[3] || m[4]) out += '<span class="s">' + t + '</span>';
+      else if (m5(m)) out += '<span class="k">' + t + '</span>';
+      else if (m[6]) out += '<span class="n">' + t + '</span>';
+      else if (m[7]) out += '<span class="t">' + t + '</span>';
+      last = m.index + m[0].length;
+    }
+    out += esc(src.slice(last));
+    el.innerHTML = out;
+  }
+  function m5(m) { return !!m[5]; }
+
+  var codeEls = document.querySelectorAll('figure.code code');
+  for (var i = 0; i < codeEls.length; i++) highlight(codeEls[i]);
+
+  // ---- 主循环演示 ----
+  var SYS = 'You are TreeAgent, a coding agent working in the local workspace through tools. ...（创建会话时生成，存入 meta）';
+  var steps = [
+    {
+      title: '① 输入任务',
+      desc: '收到一句话，作为 user 消息追加进会话。创建会话时生成的 system prompt 已经存在 meta 里；此时历史只有两条。',
+      msgs: [
+        { role: 'system', text: SYS },
+        { role: 'user', text: '测试挂了，修好它，不要改测试' }
+      ]
+    },
+    {
+      title: '② 第 1 次请求模型',
+      desc: '把 system + 全部历史 + 4 个工具声明一起 POST /chat/completions（stream: true）。文本边到边打印；tool_calls 的参数可能分成多个 SSE 分片到达，按 index 拼完整。',
+      msgs: [
+        { role: 'system', text: SYS },
+        { role: 'user', text: '测试挂了，修好它，不要改测试' },
+        { role: 'assistant', text: '先跑一下测试看看。', calls: ['bash  go test ./...'] }
+      ]
+    },
+    {
+      title: '③ 执行工具：bash',
+      desc: 'assistant 消息先存进数据库，再执行工具。bash 有副作用，默认要你输入 y 确认（-y 跳过）。退出码 1 不视为工具错误，输出原样作为 tool 结果回传。',
+      msgs: [
+        { role: 'system', text: SYS },
+        { role: 'user', text: '测试挂了，修好它，不要改测试' },
+        { role: 'assistant', text: '先跑一下测试看看。', calls: ['bash  go test ./...'] },
+        { role: 'tool', text: 'exit_code: 1\nstdout:\n--- FAIL: TestAverage (0.00s)\n    avg_test.go:8: Average([1 2]) = 1, want 1.5\nFAIL' }
+      ]
+    },
+    {
+      title: '④ 第 2 次请求模型',
+      desc: '历史原样重发，包括上一轮的 assistant(tool_calls) 和对应的 tool 结果。模型看到失败输出，决定先读源码定位问题。',
+      msgs: [
+        { role: 'system', text: SYS },
+        { role: 'user', text: '测试挂了，修好它，不要改测试' },
+        { role: 'assistant', text: '先跑一下测试看看。', calls: ['bash  go test ./...'] },
+        { role: 'tool', text: 'exit_code: 1\nstdout:\n--- FAIL: TestAverage (0.00s)\n    avg_test.go:8: Average([1 2]) = 1, want 1.5\nFAIL' },
+        { role: 'assistant', text: '', calls: ['read  avg.go'] }
+      ]
+    },
+    {
+      title: '⑤ 执行工具：read',
+      desc: '只读工具不需要确认，直接执行。返回带 1 起始行号的内容，方便模型在下一轮引用准确的行和文本。',
+      msgs: [
+        { role: 'system', text: SYS },
+        { role: 'user', text: '测试挂了，修好它，不要改测试' },
+        { role: 'assistant', text: '先跑一下测试看看。', calls: ['bash  go test ./...'] },
+        { role: 'tool', text: 'exit_code: 1\nstdout:\n--- FAIL: TestAverage (0.00s)\n    avg_test.go:8: Average([1 2]) = 1, want 1.5\nFAIL' },
+        { role: 'assistant', text: '', calls: ['read  avg.go'] },
+        { role: 'tool', text: '1: package demo\n2:\n3: func Average(xs []int) float64 {\n4:\t sum := 0\n5:\t for i := 1; i < len(xs); i++ {\n6:\t\t sum += xs[i]\n7:\t }\n8:\t return float64(sum / len(xs))\n9: }' }
+      ]
+    },
+    {
+      title: '⑥ 第 3 次请求模型',
+      desc: '这次模型在一条回复里请求了两个工具：先改代码，再跑测试。tool_calls 是数组，两个调用在同一条 assistant 消息里。',
+      msgs: [
+        { role: 'system', text: SYS },
+        { role: 'user', text: '测试挂了，修好它，不要改测试' },
+        { role: 'assistant', text: '先跑一下测试看看。', calls: ['bash  go test ./...'] },
+        { role: 'tool', text: 'exit_code: 1\nstdout:\n--- FAIL: TestAverage (0.00s)\n    avg_test.go:8: Average([1 2]) = 1, want 1.5\nFAIL' },
+        { role: 'assistant', text: '', calls: ['read  avg.go'] },
+        { role: 'tool', text: '1: package demo\n2:\n3: func Average(xs []int) float64 {\n4:\t sum := 0\n5:\t for i := 1; i < len(xs); i++ {\n6:\t\t sum += xs[i]\n7:\t }\n8:\t return float64(sum / len(xs))\n9: }' },
+        { role: 'assistant', text: '问题找到了：循环从 1 开始、整数除法。', calls: ['edit  avg.go', 'bash  go test ./...'] }
+      ]
+    },
+    {
+      title: '⑦ 依次执行两个工具：edit、bash',
+      desc: '按数组顺序逐个执行，前一个做完才做下一个。两个调用各得到一条 tool 消息，靠 tool_call_id 对应。',
+      msgs: [
+        { role: 'system', text: SYS },
+        { role: 'user', text: '测试挂了，修好它，不要改测试' },
+        { role: 'assistant', text: '先跑一下测试看看。', calls: ['bash  go test ./...'] },
+        { role: 'tool', text: 'exit_code: 1\nstdout:\n--- FAIL: TestAverage (0.00s)\n    avg_test.go:8: Average([1 2]) = 1, want 1.5\nFAIL' },
+        { role: 'assistant', text: '', calls: ['read  avg.go'] },
+        { role: 'tool', text: '1: package demo\n2:\n3: func Average(xs []int) float64 {\n4:\t sum := 0\n5:\t for i := 1; i < len(xs); i++ {\n6:\t\t sum += xs[i]\n7:\t }\n8:\t return float64(sum / len(xs))\n9: }' },
+        { role: 'assistant', text: '问题找到了：循环从 1 开始、整数除法。', calls: ['edit  avg.go', 'bash  go test ./...'] },
+        { role: 'tool', text: 'replaced 1 occurrence(s) in avg.go' },
+        { role: 'tool', text: 'exit_code: 0\nstdout:\nok  \tdemo\t0.275s' }
+      ]
+    },
+    {
+      title: '⑧ 第 4 次请求模型 → 结束',
+      desc: '模型返回纯文本、没有 tool_calls，循环立即结束。判断结束不看 finish_reason。这次任务用了 4 步、4 次工具调用。',
+      msgs: [
+        { role: 'system', text: SYS },
+        { role: 'user', text: '测试挂了，修好它，不要改测试' },
+        { role: 'assistant', text: '先跑一下测试看看。', calls: ['bash  go test ./...'] },
+        { role: 'tool', text: 'exit_code: 1\nstdout:\n--- FAIL: TestAverage (0.00s)\n    avg_test.go:8: Average([1 2]) = 1, want 1.5\nFAIL' },
+        { role: 'assistant', text: '', calls: ['read  avg.go'] },
+        { role: 'tool', text: '1: package demo\n2:\n3: func Average(xs []int) float64 {\n4:\t sum := 0\n5:\t for i := 1; i < len(xs); i++ {\n6:\t\t sum += xs[i]\n7:\t }\n8:\t return float64(sum / len(xs))\n9: }' },
+        { role: 'assistant', text: '问题找到了：循环从 1 开始、整数除法。', calls: ['edit  avg.go', 'bash  go test ./...'] },
+        { role: 'tool', text: 'replaced 1 occurrence(s) in avg.go' },
+        { role: 'tool', text: 'exit_code: 0\nstdout:\nok  \tdemo\t0.275s' },
+        { role: 'assistant', text: '已修复 Average：循环从下标 0 开始，改为浮点除法。go test ./... 全部通过，测试文件未改动。' }
+      ]
+    }
+  ];
+
+  var cur = 0;
+  var elCount = document.getElementById('step-count');
+  var elTitle = document.getElementById('step-title');
+  var elDesc = document.getElementById('step-desc');
+  var elMsgs = document.getElementById('step-msgs');
+  var btnPrev = document.getElementById('step-prev');
+  var btnNext = document.getElementById('step-next');
+  var btnReset = document.getElementById('step-reset');
+
+  var ROLE = { system: 'SYS', user: 'USER', assistant: 'MODEL', tool: 'TOOL' };
+  var ROLE_CLASS = { system: 'r-system', user: 'r-user', assistant: 'r-assistant', tool: 'r-tool' };
+
+  function renderStep() {
+    var st = steps[cur];
+    elCount.textContent = (cur + 1) + ' / ' + steps.length;
+    elTitle.textContent = st.title;
+    elDesc.innerHTML = st.desc.replace(/`([^`]+)`/g, '<code>$1</code>');
+    var html = '';
+    for (var j = 0; j < st.msgs.length; j++) {
+      var m = st.msgs[j];
+      html += '<div class="msg">' +
+        '<span class="role ' + ROLE_CLASS[m.role] + '">' + ROLE[m.role] + '</span>' +
+        '<div class="msg-body">' + esc(m.text || '') +
+        (m.calls ? m.calls.map(function (c) { return '<br><span class="calls">→ ' + esc(c) + '</span>'; }).join('') : '') +
+        '</div></div>';
+    }
+    elMsgs.innerHTML = html;
+    btnPrev.disabled = cur === 0;
+    btnNext.disabled = cur === steps.length - 1;
+  }
+
+  btnPrev.addEventListener('click', function () { if (cur > 0) { cur--; renderStep(); } });
+  btnNext.addEventListener('click', function () { if (cur < steps.length - 1) { cur++; renderStep(); } });
+  btnReset.addEventListener('click', function () { cur = 0; renderStep(); });
+  renderStep();
+
+  // ---- 目录高亮（滚动定位） ----
+  var tocLinks = Array.prototype.slice.call(document.querySelectorAll('.toc a'));
+  var targets = tocLinks.map(function (a) { return document.getElementById(a.getAttribute('href').slice(1)); });
+  var ticking = false;
+
+  function updateToc() {
+    ticking = false;
+    var y = window.scrollY + 120;
+    var idx = 0;
+    for (var k = 0; k < targets.length; k++) {
+      if (targets[k] && targets[k].offsetTop <= y) idx = k;
+    }
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) {
+      idx = targets.length - 1;
+    }
+    for (var n = 0; n < tocLinks.length; n++) {
+      tocLinks[n].classList.toggle('active', n === idx);
+    }
+  }
+  window.addEventListener('scroll', function () {
+    if (!ticking) { ticking = true; window.requestAnimationFrame(updateToc); }
+  }, { passive: true });
+  window.addEventListener('resize', updateToc);
+  updateToc();
+})();
+</script>
+</body>
+</html>

@@ -54,11 +54,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	sessionDir := filepath.Join(home, "sessions")
+	dbPath := filepath.Join(home, "treeagent.db")
 
 	switch {
 	case flag.NArg() == 1 && flag.Arg(0) == "sessions":
-		return listSessions(sessionDir)
+		return listSessions(dbPath)
 	case flag.NArg() > 0:
 		return fmt.Errorf("无法识别的参数 %q，任务请用 -p 传入", flag.Arg(0))
 	case *maxSteps < 1:
@@ -80,6 +80,12 @@ func run() error {
 		return fmt.Errorf("工作目录 %s 不存在", cwd)
 	}
 
+	store, err := session.OpenStore(dbPath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
 	app := &app{lines: readLines(), autoApprove: *yes}
 	app.agent = &agent.Agent{
 		Client:   llm.NewOpenAI(cfg.BaseURL, cfg.APIKey),
@@ -93,13 +99,12 @@ func run() error {
 	}
 	app.open = func(title string) (*session.Session, error) {
 		if *resume != "" {
-			return session.Open(sessionDir, *resume)
+			return store.Load(*resume)
 		}
-		return session.Create(sessionDir, session.Meta{
+		return store.Create(session.Meta{
 			Title: shorten(title, 60), Model: cfg.Model, CWD: cwd, SystemPrompt: agent.SystemPrompt(cwd),
 		})
 	}
-	defer app.close()
 
 	if *prompt != "" {
 		return app.handle(*prompt)
@@ -163,12 +168,6 @@ func (a *app) handle(prompt string) error {
 		return errors.New(out.Incomplete)
 	}
 	return nil
-}
-
-func (a *app) close() {
-	if a.session != nil {
-		a.session.Close()
-	}
 }
 
 func (a *app) printText(s string) {
@@ -287,8 +286,13 @@ func readLines() <-chan string {
 	return lines
 }
 
-func listSessions(dir string) error {
-	metas, err := session.List(dir)
+func listSessions(dbPath string) error {
+	store, err := session.OpenStore(dbPath)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+	metas, err := store.List()
 	if err != nil {
 		return err
 	}
