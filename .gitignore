@@ -1,0 +1,12 @@
+# 密钥与本地配置，任何情况下都不提交
+.env
+.env.*
+!.env.example
+
+/treeagent
+*.test
+*.out
+.DS_Store
+
+# IDE
+.idea/
