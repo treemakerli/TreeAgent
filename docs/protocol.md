@@ -1,0 +1,161 @@
+# 客户端协议
+
+图形客户端不链接 TreeAgent 的代码，也不读它的数据库，只做一件事：把 `treeagent acp` 作为子进程启动，通过 stdin/stdout 交换 JSON。
+
+协议采用 [ACP（Agent Client Protocol）](https://agentclientprotocol.com) 版本 1，所以现成的 ACP 客户端也能直接连接。本文只写 TreeAgent 实现了哪些、怎么实现的，字段的完整定义以[官方 schema](https://github.com/agentclientprotocol/agent-client-protocol/blob/main/schema/v1/schema.json) 为准。
+
+## 启动
+
+```bash
+treeagent acp                  # 选项写在 acp 前面
+treeagent -model xxx -max-steps 50 acp
+```
+
+- `-model`、`-max-steps`、`-y` 有效；`-p`、`-s`、`-C` 不能用，任务、会话和工作目录由客户端指定。
+- `-y` 会跳过所有权限请求，直接执行命令和修改文件。
+- 配置有问题时进程以退出码 2 结束，原因在 stderr。
+- 结束方式：关闭 stdin，或发送 SIGTERM。两种方式都会先中断正在执行的命令。
+
+## 消息格式
+
+UTF-8，一行一条 [JSON-RPC 2.0](https://www.jsonrpc.org/specification) 消息，消息内部没有换行。stdout 只有协议消息，其他文字都在 stderr。
+
+| 类型 | 特征 | 例子 |
+|---|---|---|
+| 请求 | 有 `method` 和 `id`，对方必须回复 | `session/prompt` |
+| 通知 | 有 `method`，没有 `id` | `session/update` |
+| 回复 | 没有 `method`，`id` 与请求相同，带 `result` 或 `error` | |
+
+两边都可以发请求：任务由客户端发起，权限请求由 TreeAgent 发起。两边的 `id` 各自编号，互不相关。
+
+## 一次完整的交互
+
+`→` 是客户端发出的，`←` 是 TreeAgent 发出的。
+
+```
+→ {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}},...}}
+
+→ {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work/demo","mcpServers":[]}}
+← {"jsonrpc":"2.0","id":2,"result":{"sessionId":"6ec4042e"}}
+
+→ {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"6ec4042e","prompt":[{"type":"text","text":"跑一下测试"}]}}
+← {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"6ec4042e","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"好的"}}}}
+← {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"6ec4042e","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"go test ./...","name":"bash","kind":"execute","status":"pending","rawInput":{"command":"go test ./..."}}}}
+
+← {"jsonrpc":"2.0","id":1,"method":"session/request_permission","params":{"sessionId":"6ec4042e","toolCall":{"toolCallId":"call_1",...},"options":[{"optionId":"allow","name":"允许","kind":"allow_once"},{"optionId":"reject","name":"拒绝","kind":"reject_once"}]}}
+→ {"jsonrpc":"2.0","id":1,"result":{"outcome":{"outcome":"selected","optionId":"allow"}}}
+
+← ...tool_call_update，status 变为 in_progress
+← ...tool_call_update，status 变为 completed，content 是命令输出
+← ...agent_message_chunk，模型的总结
+← {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","_meta":{"treeagent":{"steps":2,"toolCalls":1,"tokens":2310}}}}
+```
+
+## 客户端可以调用的方法
+
+| 方法 | 作用 | 说明 |
+|---|---|---|
+| `initialize` | 握手 | 始终回复版本 1 |
+| `session/new` | 新建会话 | `cwd` 必须是存在的绝对路径。发出第一个任务后才会保存，没用过的会话不会留下记录 |
+| `session/list` | 历史会话 | 可以用 `cwd` 过滤。一次返回全部，新的在前 |
+| `session/load` | 打开历史会话 | 先用 `session/update` 重放全部历史，再回复。`cwd` 必须与原来相同 |
+| `session/prompt` | 执行任务 | 任务结束才回复。同一会话一次只能执行一个，不同会话可以并行 |
+| `session/cancel` | 中断任务 | 通知，没有回复。对应的 `session/prompt` 会以 `cancelled` 结束 |
+
+`prompt` 支持 `text` 和 `resource_link`。后者只把文件路径告诉模型，由模型自己读。
+
+## 工具调用
+
+| 工具 | `kind` | `title` | `content` |
+|---|---|---|---|
+| `read` | `read` | `read` 加路径 | 文件内容 |
+| `write` | `edit` | `write` 加路径 | diff，`oldText` 是覆盖前的内容，新文件没有这个字段 |
+| `edit` | `edit` | `edit` 加路径 | diff，只包含被替换的片段 |
+| `bash` | `execute` | 完整命令 | 退出码和输出 |
+
+状态变化：
+
+```
+需要确认：pending → in_progress → completed / failed
+不需要：            in_progress → completed / failed
+被拒绝：  pending                → failed
+```
+
+- `tool_call_update` 只带变化的字段。带了 `content` 时整体替换之前的，不带则保持不变。
+- 命令的退出码非零不算 `failed`，它是交给模型判断的正常信息。
+- 重放历史时，`write` 没有 diff，因为覆盖前的内容没有保存；完整参数仍在 `rawInput` 里。
+- 只有明确选择 `allow` 才会执行，其他任何回答都算拒绝。
+
+## 任务怎样结束
+
+`internal/agent` 用同一组值描述结束原因，命令行再把它转成 `-p` 模式的退出码：
+
+| 情况 | `session/prompt` 的回复 | `-p` 退出码 |
+|---|---|---|
+| 模型正常答完 | `end_turn` | 0 |
+| 故障，如模型接口报错 | `error` | 1 |
+| 参数或配置错误 | `error`，或进程直接退出 | 2 |
+| 请求模型的次数达到 `-max-steps` | `max_turn_requests` | 3 |
+| 回答达到长度上限 | `max_tokens` | 4 |
+| 用户中断 | `cancelled` | 130 |
+
+退出码 0 只表示 agent 正常结束，不代表任务做对了。
+
+`_meta.treeagent` 是 TreeAgent 自己加的统计：请求模型的次数、工具调用次数、token 数。
+
+错误码：
+
+| 代码 | 含义 |
+|---|---|
+| -32700 | 不是合法的 JSON |
+| -32600 | 会话正在执行任务 |
+| -32601 | 不支持的方法 |
+| -32602 | 参数有误 |
+| -32603 | 执行失败，如模型接口报错 |
+| -32002 | 会话不存在，或没有打开 |
+
+## 与命令行共用会话
+
+客户端和命令行读写同一份会话。执行任务期间会话被锁定，另一边此时发任务会报错；任务结束后即可换另一边继续，并能看到最新历史。
+
+客户端已经打开的界面不会自动出现命令行里新增的消息，需要重新 `session/load`。
+
+## 写客户端时要注意
+
+- **忽略不认识的内容。** 以后会增加新的 `sessionUpdate` 类型和字段，遇到时跳过，不要报错。
+- **补全 PATH。** 从 Finder 启动的 App 拿到的 PATH 很短，模型可能找不到 `go`、`node`，启动子进程时要设置好环境变量。
+- **持续读 stdout。** 管道写满后 TreeAgent 会停下来等待。
+
+## 尚未支持
+
+- MCP。ACP 要求 agent 支持 stdio 方式的 MCP 服务，所以目前不算完全合规。客户端传来 MCP 配置时 `session/new` 会报错，而不是悄悄忽略。
+- 图片和音频输入、“始终允许”选项、子 agent、上下文压缩。
+
+## 接入现成的客户端
+
+[Zed](https://zed.dev/docs/ai/external-agents) 的 `settings.json`：
+
+```json
+{
+  "agent_servers": {
+    "TreeAgent": { "type": "custom", "command": "/绝对路径/treeagent", "args": ["acp"] }
+  }
+}
+```
+
+[JetBrains](https://www.jetbrains.com/help/ai-assistant/acp.html) 的 `~/.jetbrains/acp.json`：
+
+```json
+{
+  "agent_servers": {
+    "TreeAgent": { "command": "/绝对路径/treeagent", "args": ["acp"] }
+  }
+}
+```
+
+命令行客户端 [acpx](https://www.npmjs.com/package/acpx)，适合快速检查：
+
+```bash
+npx acpx --approve-all --agent "/绝对路径/treeagent acp" exec "介绍一下这个项目"
+```

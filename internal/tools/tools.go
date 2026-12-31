@@ -126,7 +126,8 @@ func run[T any](raw string, fn func(T) Result) Result {
 	return fn(args)
 }
 
-func resolve(cwd, path string) string {
+// Resolve 返回工具实际操作的绝对路径。
+func Resolve(cwd, path string) string {
 	if filepath.IsAbs(path) {
 		return filepath.Clean(path)
 	}
@@ -137,7 +138,7 @@ func read(cwd string, a ReadArgs) Result {
 	if a.Path == "" {
 		return fail("path is required")
 	}
-	target := resolve(cwd, a.Path)
+	target := Resolve(cwd, a.Path)
 	info, err := os.Stat(target)
 	if err != nil {
 		return fail("%v", err)
@@ -212,7 +213,7 @@ func write(cwd string, a WriteArgs) Result {
 	if a.Path == "" || a.Content == nil {
 		return fail("path and content are required")
 	}
-	target := resolve(cwd, a.Path)
+	target := Resolve(cwd, a.Path)
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return fail("%v", err)
 	}
@@ -229,7 +230,7 @@ func edit(cwd string, a EditArgs) Result {
 	case a.OldString == *a.NewString:
 		return fail("new_string must differ from old_string")
 	}
-	target := resolve(cwd, a.Path)
+	target := Resolve(cwd, a.Path)
 	data, err := os.ReadFile(target)
 	if errors.Is(err, os.ErrNotExist) {
 		return fail("%s does not exist; use write to create it", a.Path)

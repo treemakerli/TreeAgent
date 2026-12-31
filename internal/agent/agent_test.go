@@ -16,6 +16,7 @@ import (
 type scripted struct {
 	replies  []llm.Message
 	requests []llm.Request
+	finish   string
 }
 
 func (c *scripted) Chat(_ context.Context, req llm.Request, _ func(string)) (llm.Response, error) {
@@ -23,7 +24,7 @@ func (c *scripted) Chat(_ context.Context, req llm.Request, _ func(string)) (llm
 	if len(c.requests) > len(c.replies) {
 		return llm.Response{}, errors.New("脚本已用完")
 	}
-	return llm.Response{Message: c.replies[len(c.requests)-1], Usage: llm.Usage{TotalTokens: 10}}, nil
+	return llm.Response{Message: c.replies[len(c.requests)-1], FinishReason: c.finish, Usage: llm.Usage{TotalTokens: 10}}, nil
 }
 
 func call(id, name, args string) llm.ToolCall {
@@ -48,7 +49,7 @@ func newSession(t *testing.T) *session.Session {
 	return s
 }
 
-func allow(context.Context, string, string) bool { return true }
+func allow(context.Context, llm.ToolCall) bool { return true }
 
 func TestLoopFeedsToolResultsBack(t *testing.T) {
 	s := newSession(t)
@@ -57,7 +58,7 @@ func TestLoopFeedsToolResultsBack(t *testing.T) {
 		assistant("完成"),
 	}}
 	out, err := (&Agent{Client: c, MaxSteps: 5, Hooks: Hooks{Approve: allow}}).Run(context.Background(), s, "go")
-	if err != nil || out.Incomplete != "" || out.Steps != 2 || out.ToolCalls != 2 || out.Tokens != 20 {
+	if err != nil || out.Stop != EndTurn || out.Steps != 2 || out.ToolCalls != 2 || out.Tokens != 20 {
 		t.Fatalf("out=%+v err=%v", out, err)
 	}
 
@@ -108,7 +109,7 @@ func TestMaxStepsIsReported(t *testing.T) {
 	s := newSession(t)
 	again := assistant("", call("r", "read", `{"path":"."}`))
 	out, err := (&Agent{Client: &scripted{replies: []llm.Message{again, again}}, MaxSteps: 2}).Run(context.Background(), s, "go")
-	if err != nil || out.Incomplete == "" {
+	if err != nil || out.Stop != MaxSteps {
 		t.Fatalf("out=%+v err=%v", out, err)
 	}
 }
@@ -116,24 +117,51 @@ func TestMaxStepsIsReported(t *testing.T) {
 func TestInterruptAndCrashLeaveUsableHistory(t *testing.T) {
 	s := newSession(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &scripted{replies: []llm.Message{
+	a := &Agent{MaxSteps: 5, Client: &scripted{replies: []llm.Message{
 		assistant("", call("a", "write", `{"path":"a","content":""}`), call("b", "read", `{"path":"."}`)),
-		assistant("继续"),
-	}}
-	a := &Agent{Client: c, MaxSteps: 5, Hooks: Hooks{Approve: func(context.Context, string, string) bool { cancel(); return false }}}
-	if _, err := a.Run(ctx, s, "go"); !errors.Is(err, context.Canceled) {
-		t.Fatalf("err = %v", err)
+	}}}
+	a.Hooks.Approve = func(context.Context, llm.ToolCall) bool { cancel(); return false }
+	if out, err := a.Run(ctx, s, "go"); err != nil || out.Stop != Cancelled {
+		t.Fatalf("out=%+v err=%v", out, err)
 	}
 	if len(s.Messages) != 4 {
 		t.Fatalf("每个调用都应有结果: %+v", s.Messages)
 	}
 
-	// 去掉最后一条结果，模拟执行期间进程崩溃。
-	s.Messages = s.Messages[:3]
+	// 只保存了调用、没有保存结果，相当于执行期间进程崩溃。
+	crashed := assistant("", call("c", "read", `{"path":"."}`))
+	if err := s.AppendReply(crashed, session.Turn{}); err != nil {
+		t.Fatal(err)
+	}
+	a.Client = &scripted{replies: []llm.Message{assistant("继续")}}
 	if _, err := a.Run(context.Background(), s, "继续"); err != nil {
 		t.Fatal(err)
 	}
-	if m := s.Messages[3]; m.Role != "tool" || m.ToolCallID != "b" {
+	if m := s.Messages[5]; m.Role != "tool" || m.ToolCallID != "c" {
 		t.Fatalf("没有补上缺失的结果: %+v", m)
+	}
+}
+
+// cancelling 模拟请求模型期间用户中断。
+type cancelling struct{ cancel context.CancelFunc }
+
+func (c cancelling) Chat(ctx context.Context, _ llm.Request, _ func(string)) (llm.Response, error) {
+	c.cancel()
+	return llm.Response{}, ctx.Err()
+}
+
+func TestStopReasons(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	if out, err := (&Agent{Client: cancelling{cancel}, MaxSteps: 5}).Run(ctx, newSession(t), "go"); err != nil || out.Stop != Cancelled {
+		t.Fatalf("中断: out=%+v err=%v", out, err)
+	}
+
+	c := &scripted{replies: []llm.Message{assistant("说到一半")}, finish: "length"}
+	if out, err := (&Agent{Client: c, MaxSteps: 5}).Run(context.Background(), newSession(t), "go"); err != nil || out.Stop != MaxTokens {
+		t.Fatalf("截断: out=%+v err=%v", out, err)
+	}
+
+	if out, err := (&Agent{Client: &scripted{}, MaxSteps: 5}).Run(context.Background(), newSession(t), "go"); err == nil || out.Stop != "" {
+		t.Fatalf("故障: out=%+v err=%v", out, err)
 	}
 }

@@ -12,9 +12,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
+	"github.com/treemakerli/TreeAgent/internal/acp"
 	"github.com/treemakerli/TreeAgent/internal/agent"
 	"github.com/treemakerli/TreeAgent/internal/config"
 	"github.com/treemakerli/TreeAgent/internal/llm"
@@ -26,13 +28,26 @@ const usage = `用法:
   treeagent [选项]              交互模式
   treeagent [选项] -p "任务"    执行一个任务后退出
   treeagent sessions            列出历史会话
+  treeagent [选项] acp          供图形客户端调用，协议见 docs/protocol.md
 
 选项:
 `
 
+// exitError 指定退出码，其他错误一律为 1。脚本靠退出码区分任务没有完成的原因。
+type exitError struct {
+	error
+	code int
+}
+
+func usageError(err error) error { return exitError{err, 2} } // 与 flag 包报错时一致
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "错误:", err)
+		var exit exitError
+		if errors.As(err, &exit) {
+			os.Exit(exit.code)
+		}
 		os.Exit(1)
 	}
 }
@@ -56,18 +71,21 @@ func run() error {
 	}
 	dbPath := filepath.Join(home, "treeagent.db")
 
+	serveACP := flag.NArg() == 1 && flag.Arg(0) == "acp"
 	switch {
 	case flag.NArg() == 1 && flag.Arg(0) == "sessions":
 		return listSessions(dbPath)
-	case flag.NArg() > 0:
-		return fmt.Errorf("无法识别的参数 %q，任务请用 -p 传入", flag.Arg(0))
+	case flag.NArg() > 0 && !serveACP:
+		return usageError(fmt.Errorf("无法识别的参数 %q，任务请用 -p 传入，选项要写在子命令前面", flag.Arg(0)))
+	case serveACP && (*prompt != "" || *resume != "" || *dir != "."):
+		return usageError(errors.New("acp 模式下任务、会话和工作目录由客户端指定，不能用 -p、-s、-C"))
 	case *maxSteps < 1:
-		return errors.New("-max-steps 必须大于 0")
+		return usageError(errors.New("-max-steps 必须大于 0"))
 	}
 
 	cfg, err := config.Load(filepath.Join(home, "env"))
 	if err != nil {
-		return err
+		return usageError(err)
 	}
 	if *model != "" {
 		cfg.Model = *model
@@ -77,7 +95,7 @@ func run() error {
 		return err
 	}
 	if info, err := os.Stat(cwd); err != nil || !info.IsDir() {
-		return fmt.Errorf("工作目录 %s 不存在", cwd)
+		return usageError(fmt.Errorf("工作目录 %s 不存在", cwd))
 	}
 
 	store, err := session.OpenStore(dbPath)
@@ -86,9 +104,16 @@ func run() error {
 	}
 	defer store.Close()
 
+	client := llm.NewOpenAI(cfg.BaseURL, cfg.APIKey)
+	if serveACP {
+		return runACP(&acp.Server{
+			Store: store, Client: client, Model: cfg.Model, MaxSteps: *maxSteps, AutoApprove: *yes,
+		})
+	}
+
 	app := &app{lines: readLines(), autoApprove: *yes}
 	app.agent = &agent.Agent{
-		Client:   llm.NewOpenAI(cfg.BaseURL, cfg.APIKey),
+		Client:   client,
 		MaxSteps: *maxSteps,
 		Hooks: agent.Hooks{
 			OnText:       app.printText,
@@ -110,6 +135,16 @@ func run() error {
 		return app.handle(*prompt)
 	}
 	return app.repl()
+}
+
+func runACP(server *acp.Server) error {
+	// 客户端可能直接结束本进程，收到信号后要先停掉正在执行的命令，否则它们会变成孤儿进程。
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	// 客户端崩溃后写 stdout 会触发 SIGPIPE，默认行为是立即退出，同样来不及清理。
+	// 不用 signal.Ignore：被忽略的信号会传给 bash 启动的子进程。
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	return server.Serve(ctx, os.Stdin, os.Stdout)
 }
 
 type app struct {
@@ -142,7 +177,7 @@ func (a *app) repl() error {
 	}
 }
 
-// handle 执行一个任务。会话在第一个任务到来时才创建，避免留下空会话。
+// handle 执行一个任务。会话在第一个任务到来时才创建，用任务内容作标题。
 func (a *app) handle(prompt string) error {
 	if a.session == nil {
 		s, err := a.open(prompt)
@@ -158,14 +193,16 @@ func (a *app) handle(prompt string) error {
 	out, err := a.agent.Run(ctx, a.session, prompt)
 	a.endLine()
 	fmt.Fprintf(os.Stderr, "[%d 步 | %d 次工具调用 | %d tokens]\n", out.Steps, out.ToolCalls, out.Tokens)
-	if ctx.Err() != nil {
-		return errors.New("已中断")
-	}
 	if err != nil {
 		return err
 	}
-	if out.Incomplete != "" {
-		return errors.New(out.Incomplete)
+	switch out.Stop {
+	case agent.MaxSteps:
+		return exitError{fmt.Errorf("达到 %d 步上限，任务可能没有做完", a.agent.MaxSteps), 3}
+	case agent.MaxTokens:
+		return exitError{errors.New("回答达到长度上限，被截断"), 4}
+	case agent.Cancelled:
+		return exitError{errors.New("已中断"), 130} // 128 + SIGINT，shell 的惯例
 	}
 	return nil
 }
@@ -182,7 +219,8 @@ func (a *app) endLine() {
 	}
 }
 
-func (a *app) printCall(name, args string) {
+func (a *app) printCall(call llm.ToolCall) {
+	name, args := call.Function.Name, call.Function.Arguments
 	a.endLine()
 	// 需要确认时完整内容由 approve 展示，这里不重复。
 	if a.autoApprove || !tools.NeedsApproval(name) {
@@ -190,7 +228,8 @@ func (a *app) printCall(name, args string) {
 	}
 }
 
-func (a *app) printResult(name string, r tools.Result, elapsed time.Duration) {
+func (a *app) printResult(call llm.ToolCall, r tools.Result, elapsed time.Duration) {
+	name := call.Function.Name
 	status := "完成"
 	if r.IsError {
 		status = "失败: " + shorten(r.Output, 160)
@@ -200,10 +239,11 @@ func (a *app) printResult(name string, r tools.Result, elapsed time.Duration) {
 	fmt.Fprintf(os.Stderr, "[%s] %s (%s)\n", name, status, elapsed.Round(time.Millisecond))
 }
 
-func (a *app) approve(ctx context.Context, name, args string) bool {
+func (a *app) approve(ctx context.Context, call llm.ToolCall) bool {
 	if a.autoApprove {
 		return true
 	}
+	name, args := call.Function.Name, call.Function.Arguments
 	fmt.Fprintf(os.Stderr, "\n--- %s ---\n%s\n执行吗？[y/N] ", name, describe(name, args))
 	select {
 	case <-ctx.Done():
@@ -300,7 +340,7 @@ func listSessions(dbPath string) error {
 		fmt.Println("还没有会话")
 	}
 	for _, m := range metas {
-		fmt.Printf("%s  %s  %s  %s\n", m.ID, m.CreatedAt.Local().Format("2006-01-02 15:04"), m.CWD, m.Title)
+		fmt.Printf("%s  %s  %s  %s\n", m.ID, m.CreatedAt.Local().Format("2006-01-02 15:04"), m.CWD, shorten(m.Title, 60))
 	}
 	return nil
 }

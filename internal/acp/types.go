@@ -1,0 +1,146 @@
+package acp
+
+import "encoding/json"
+
+// 以下类型只包含 TreeAgent 用到的字段，完整定义见
+// https://github.com/agentclientprotocol/agent-client-protocol/blob/main/schema/v1/schema.json
+
+const protocolVersion = 1
+
+type initializeResult struct {
+	ProtocolVersion   int               `json:"protocolVersion"`
+	AgentCapabilities agentCapabilities `json:"agentCapabilities"`
+	AgentInfo         agentInfo         `json:"agentInfo"`
+	AuthMethods       []any             `json:"authMethods"`
+}
+
+type agentCapabilities struct {
+	LoadSession         bool                `json:"loadSession"`
+	SessionCapabilities sessionCapabilities `json:"sessionCapabilities"`
+}
+
+type sessionCapabilities struct {
+	List struct{} `json:"list"` // 空对象表示支持
+}
+
+type agentInfo struct {
+	Name    string `json:"name"`
+	Title   string `json:"title"`
+	Version string `json:"version"`
+}
+
+type newSessionParams struct {
+	CWD        string            `json:"cwd"`
+	MCPServers []json.RawMessage `json:"mcpServers"`
+}
+
+type newSessionResult struct {
+	SessionID string `json:"sessionId"`
+}
+
+type loadSessionParams struct {
+	SessionID string `json:"sessionId"`
+	newSessionParams
+}
+
+type listSessionsParams struct {
+	CWD string `json:"cwd"`
+}
+
+type listSessionsResult struct {
+	Sessions []sessionInfo `json:"sessions"`
+}
+
+type sessionInfo struct {
+	SessionID string `json:"sessionId"`
+	CWD       string `json:"cwd"`
+	Title     string `json:"title"`
+}
+
+type promptParams struct {
+	SessionID string         `json:"sessionId"`
+	Prompt    []contentBlock `json:"prompt"`
+}
+
+type promptResult struct {
+	StopReason string     `json:"stopReason"`
+	Meta       promptMeta `json:"_meta"`
+}
+
+// promptMeta 放在 _meta 里，这是 ACP 留给各实现的扩展位置。
+type promptMeta struct {
+	Stats turnStats `json:"treeagent"`
+}
+
+type turnStats struct {
+	Steps     int `json:"steps"`
+	ToolCalls int `json:"toolCalls"`
+	Tokens    int `json:"tokens"`
+}
+
+type cancelParams struct {
+	SessionID string `json:"sessionId"`
+}
+
+type contentBlock struct {
+	Type string `json:"type"` // text | resource_link
+	Text string `json:"text"`
+	Name string `json:"name,omitempty"`
+	URI  string `json:"uri,omitempty"`
+}
+
+type sessionNotification struct {
+	SessionID string `json:"sessionId"`
+	Update    any    `json:"update"` // messageChunk 或 toolCall
+}
+
+type messageChunk struct {
+	SessionUpdate string       `json:"sessionUpdate"` // user_message_chunk | agent_message_chunk
+	Content       contentBlock `json:"content"`
+}
+
+// toolCall 兼作 tool_call（新出现）和 tool_call_update（只带变化的字段）。
+type toolCall struct {
+	SessionUpdate string          `json:"sessionUpdate,omitempty"`
+	ToolCallID    string          `json:"toolCallId"`
+	Title         string          `json:"title,omitempty"`
+	Name          string          `json:"name,omitempty"`
+	Kind          string          `json:"kind,omitempty"`   // read | edit | execute | other
+	Status        string          `json:"status,omitempty"` // pending | in_progress | completed | failed
+	Content       []toolContent   `json:"content,omitempty"`
+	Locations     []location      `json:"locations,omitempty"`
+	RawInput      json.RawMessage `json:"rawInput,omitempty"`
+}
+
+type toolContent struct {
+	Type string `json:"type"` // content | diff
+
+	Content *contentBlock `json:"content,omitempty"` // type=content
+
+	Path    string  `json:"path,omitempty"` // type=diff
+	OldText *string `json:"oldText,omitempty"`
+	NewText *string `json:"newText,omitempty"`
+}
+
+type location struct {
+	Path string `json:"path"`
+}
+
+type permissionParams struct {
+	SessionID string             `json:"sessionId"`
+	ToolCall  toolCall           `json:"toolCall"`
+	Options   []permissionOption `json:"options"`
+}
+
+type permissionOption struct {
+	OptionID string `json:"optionId"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+}
+
+type permissionResult struct {
+	Outcome struct {
+		Outcome  string `json:"outcome"` // selected | cancelled
+		OptionID string `json:"optionId"`
+	} `json:"outcome"`
+}

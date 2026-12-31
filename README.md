@@ -25,18 +25,26 @@ go build -o treeagent .
 ./treeagent -C ~/some/repo -p "修好失败的测试"
 ./treeagent sessions                 # 列出历史会话
 ./treeagent -s <会话 ID>              # 接着聊
+./treeagent acp                      # 供图形客户端调用
 ```
 
 `write`、`edit`、`bash` 默认逐次确认，`-y` 跳过确认。
 
+`-p` 模式的退出码：0 正常答完，1 故障，2 参数或配置错误，3 步数用完，4 回答被截断，130 用户中断。
+
+## 图形客户端
+
+`treeagent acp` 通过 stdin/stdout 提供 [ACP](https://agentclientprotocol.com) 协议，Zed、JetBrains 等支持 ACP 的客户端可以直接接入。协议说明和接入配置见 [docs/protocol.md](docs/protocol.md)。
+
 ## 代码结构
 
-详细讲解见 [docs/index.html](docs/index.html)，下载后用浏览器打开。
+基础讲解见 [docs/agent-loop.html](docs/agent-loop.html)，ACP 改动讲解见 [docs/acp.html](docs/acp.html)，下载后用浏览器打开。
 
 | 路径 | 职责 |
 |---|---|
 | `main.go` | 命令行、交互、执行前确认 |
 | `internal/agent` | 主循环和 system prompt |
+| `internal/acp` | 图形客户端协议 |
 | `internal/tools` | `read` / `write` / `edit` / `bash` |
 | `internal/llm` | 模型接口：SSE 解析、重试、超时 |
 | `internal/session` | 会话存储，表结构见 `schema.sql` |

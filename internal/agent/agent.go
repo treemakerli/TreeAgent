@@ -19,22 +19,39 @@ type Agent struct {
 }
 
 // Hooks 把界面和循环解耦。除 Approve 外都可以为 nil。
+// 同一次工具调用在各个回调里的 call.ID 相同。
 type Hooks struct {
 	OnText       func(text string)
-	OnToolCall   func(name, args string)
-	OnToolResult func(name string, result tools.Result, elapsed time.Duration)
+	OnToolCall   func(call llm.ToolCall)
+	OnToolResult func(call llm.ToolCall, result tools.Result, elapsed time.Duration)
 	// Approve 决定是否执行有副作用的工具。为 nil 时一律拒绝。
-	Approve func(ctx context.Context, name, args string) bool
+	Approve func(ctx context.Context, call llm.ToolCall) bool
 }
+
+// StopReason 说明循环为什么停下，取值沿用 ACP 的 StopReason。
+type StopReason string
+
+const (
+	EndTurn   StopReason = "end_turn"          // 模型正常答完
+	MaxTokens StopReason = "max_tokens"        // 回答达到长度上限，被截断
+	MaxSteps  StopReason = "max_turn_requests" // 请求模型的次数达到上限
+	Cancelled StopReason = "cancelled"         // 用户中断
+)
 
 type Outcome struct {
 	Steps, ToolCalls, Tokens int
-	// Incomplete 非空表示循环停下了，但模型没有正常答完。
-	Incomplete string
+	Stop                     StopReason // Run 返回 error 时为空
 }
 
+// Run 执行一个任务。用户中断是正常结果，不是 error；error 只表示出了故障。
 func (a *Agent) Run(ctx context.Context, s *session.Session, prompt string) (Outcome, error) {
 	var out Outcome
+	unlock, err := s.Lock()
+	if err != nil {
+		return out, err
+	}
+	defer unlock()
+
 	if err := closeDanglingCalls(s); err != nil {
 		return out, err
 	}
@@ -51,6 +68,10 @@ func (a *Agent) Run(ctx context.Context, s *session.Session, prompt string) (Out
 		resp, err := a.Client.Chat(ctx, llm.Request{
 			Model: s.Meta.Model, Messages: messages, Tools: tools.Specs(),
 		}, a.Hooks.OnText)
+		if err != nil && ctx.Err() != nil {
+			out.Stop = Cancelled
+			return out, nil
+		}
 		if err != nil {
 			return out, err
 		}
@@ -68,8 +89,9 @@ func (a *Agent) Run(ctx context.Context, s *session.Session, prompt string) (Out
 
 		// 3. 没有工具调用就是结束。不看 finish_reason，各家接口的取值不可靠。
 		if len(calls) == 0 {
+			out.Stop = EndTurn
 			if resp.FinishReason == "length" {
-				out.Incomplete = "回答达到长度上限，被截断"
+				out.Stop = MaxTokens
 			}
 			return out, nil
 		}
@@ -77,7 +99,7 @@ func (a *Agent) Run(ctx context.Context, s *session.Session, prompt string) (Out
 		// 4. 按顺序执行，每个调用都必须有一条对应的 tool 消息。
 		for i, call := range calls {
 			out.ToolCalls++
-			result, elapsed := a.runTool(ctx, s.Meta.CWD, call.Function, badArgs[i])
+			result, elapsed := a.runTool(ctx, s.Meta.CWD, call, badArgs[i])
 			content := result.Output
 			if result.IsError {
 				content = "ERROR: " + content
@@ -89,27 +111,29 @@ func (a *Agent) Run(ctx context.Context, s *session.Session, prompt string) (Out
 			}
 		}
 		if ctx.Err() != nil {
-			return out, context.Cause(ctx)
+			out.Stop = Cancelled
+			return out, nil
 		}
 	}
-	out.Incomplete = fmt.Sprintf("达到 %d 步上限，任务可能没有做完", a.MaxSteps)
+	out.Stop = MaxSteps
 	return out, nil
 }
 
 // runTool 返回结果和执行耗时，没有执行时耗时为 0。
-func (a *Agent) runTool(ctx context.Context, cwd string, fn llm.FunctionCall, badArgs string) (tools.Result, time.Duration) {
+func (a *Agent) runTool(ctx context.Context, cwd string, call llm.ToolCall, badArgs string) (tools.Result, time.Duration) {
 	if ctx.Err() != nil {
 		return tools.Result{Output: "interrupted by user before running", IsError: true}, 0
 	}
 	if a.Hooks.OnToolCall != nil {
-		a.Hooks.OnToolCall(fn.Name, fn.Arguments)
+		a.Hooks.OnToolCall(call)
 	}
+	fn := call.Function
 	var result tools.Result
 	var elapsed time.Duration
 	switch {
 	case badArgs != "":
 		result = tools.Result{Output: "arguments were not valid JSON: " + badArgs, IsError: true}
-	case tools.NeedsApproval(fn.Name) && (a.Hooks.Approve == nil || !a.Hooks.Approve(ctx, fn.Name, fn.Arguments)):
+	case tools.NeedsApproval(fn.Name) && (a.Hooks.Approve == nil || !a.Hooks.Approve(ctx, call)):
 		result = tools.Result{Output: "user declined to run this tool", IsError: true}
 	default:
 		started := time.Now() // 不计入等待确认的时间
@@ -117,7 +141,7 @@ func (a *Agent) runTool(ctx context.Context, cwd string, fn llm.FunctionCall, ba
 		elapsed = time.Since(started)
 	}
 	if a.Hooks.OnToolResult != nil {
-		a.Hooks.OnToolResult(fn.Name, result, elapsed)
+		a.Hooks.OnToolResult(call, result, elapsed)
 	}
 	return result, elapsed
 }

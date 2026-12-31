@@ -1,10 +1,10 @@
 package session
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -88,7 +88,7 @@ func TestFailedWriteLeavesNothing(t *testing.T) {
 		t.Fatal("应报错")
 	}
 	var rows int
-	if err := st.db.QueryRow("SELECT COUNT(*) FROM messages").Scan(&rows); err != nil {
+	if err := st.db.QueryRow("SELECT (SELECT COUNT(*) FROM sessions) + (SELECT COUNT(*) FROM messages)").Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
 	if rows != 0 || len(s.Messages) != 0 {
@@ -113,9 +113,43 @@ func TestConcurrentProcessesCanWrite(t *testing.T) {
 	wg.Wait()
 }
 
+func TestLockAlternatesBetweenProcesses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.db")
+	a := newSession(t, openStore(t, path))
+	unlock, err := a.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Append(llm.Message{Role: "user", Content: "1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := openStore(t, path).Load(a.Meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Lock(); !errors.Is(err, ErrBusy) {
+		t.Fatalf("另一边执行期间应拒绝: %v", err)
+	}
+	if err := a.Append(llm.Message{Role: "assistant", Content: "2"}); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+
+	// b 打开得早，加锁后应能看到 a 后来写的消息。
+	unlock, err = b.Lock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	if len(b.Messages) != 2 {
+		t.Fatalf("加锁后没有读到最新历史: %+v", b.Messages)
+	}
+}
+
 func TestLoadUnknownSession(t *testing.T) {
 	st := openStore(t, filepath.Join(t.TempDir(), "a.db"))
-	if _, err := st.Load("nope"); err == nil || !strings.Contains(err.Error(), "不存在") {
+	if _, err := st.Load("nope"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("err = %v", err)
 	}
 }
