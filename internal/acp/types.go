@@ -74,13 +74,23 @@ type promptMeta struct {
 
 // turnStats 是任务结束时的统计。已有字段不改名不删，新字段只增，客户端不认识可以忽略。
 type turnStats struct {
-	Steps            int `json:"steps"`
-	ToolCalls        int `json:"toolCalls"`
-	Tokens           int `json:"tokens"`
-	PromptTokens     int `json:"promptTokens"`
-	CompletionTokens int `json:"completionTokens"`
-	CacheHitTokens   int `json:"cacheHitTokens"`  // 输入中命中缓存的部分
-	CacheMissTokens  int `json:"cacheMissTokens"` // 输入中未命中缓存的部分
+	Steps            int     `json:"steps"`
+	ToolCalls        int     `json:"toolCalls"`
+	Tokens           int     `json:"tokens"`
+	PromptTokens     int     `json:"promptTokens"`
+	CompletionTokens int     `json:"completionTokens"`
+	CacheHitTokens   int     `json:"cacheHitTokens"`  // 输入中命中缓存的部分
+	CacheMissTokens  int     `json:"cacheMissTokens"` // 输入中未命中缓存的部分
+	ReasoningTokens  int     `json:"reasoningTokens"` // 输出中属于推理的部分，已包含在 completionTokens 里
+	Credit           float64 `json:"credit"`
+	TTFTMs           int64   `json:"ttftMs"` // 每步首包耗时均值，毫秒
+	Throughput       float64 `json:"throughput"`
+	WallMs           int64   `json:"wallMs"`         // 任务总耗时
+	ContextBuildMs   int64   `json:"contextBuildMs"` // 加锁重读历史、拼 system/历史/tools
+	LLMMs            int64   `json:"llmMs"`          // 模型请求耗时之和
+	ToolMs           int64   `json:"toolMs"`         // 工具实际执行耗时之和
+	ApprovalMs       int64   `json:"approvalMs"`     // 等待用户确认的耗时之和
+	OverheadMs       int64   `json:"overheadMs"`     // 未归类的耗时
 }
 
 type cancelParams struct {

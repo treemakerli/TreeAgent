@@ -72,38 +72,63 @@ func OpenStore(path string) (*Store, error) {
 
 // migrate 给旧版数据库里已有的表补上后来增加的列。
 // CREATE TABLE IF NOT EXISTS 不会改动已有的表；SQLite 的 ADD COLUMN 又没有 IF NOT EXISTS。
+// 新表（如 runs）由 schema.sql 直接创建，不用在这里处理。
 func migrate(db *sql.DB) error {
-	rows, err := db.Query("PRAGMA table_info(api_turns)")
-	if err != nil {
-		return err
+	have := map[string]map[string]bool{}
+	for _, col := range []struct{ table, name, ddl string }{
+		{"api_turns", "cache_hit_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"api_turns", "cache_miss_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"api_turns", "reasoning_tokens", "INTEGER NOT NULL DEFAULT 0"},
+		{"api_turns", "credit", "REAL NOT NULL DEFAULT 0"},
+		{"api_turns", "ttft_ms", "INTEGER NOT NULL DEFAULT 0"},
+		{"api_turns", "run_id", "INTEGER"},
+		{"tool_calls", "run_id", "INTEGER"},
+	} {
+		cols, ok := have[col.table]
+		if !ok {
+			var err error
+			if cols, err = tableColumns(db, col.table); err != nil {
+				return err
+			}
+			have[col.table] = cols
+		}
+		if cols[col.name] {
+			continue
+		}
+		if _, err := db.Exec("ALTER TABLE " + col.table + " ADD COLUMN " + col.name + " " + col.ddl); err != nil {
+			return err
+		}
+		cols[col.name] = true
 	}
+	// run_id 所在表的旧库也可能缺这一列，所以索引放在补列之后建。
+	for _, index := range []string{
+		"CREATE INDEX IF NOT EXISTS idx_tool_calls_run ON tool_calls(run_id)",
+		"CREATE INDEX IF NOT EXISTS idx_api_turns_run ON api_turns(run_id)",
+	} {
+		if _, err := db.Exec(index); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func tableColumns(db *sql.DB, table string) (map[string]bool, error) {
+	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	have := map[string]bool{}
 	for rows.Next() {
 		var cid, notNull, pk int
 		var name, typ string
 		var dflt sql.NullString
 		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
-			rows.Close()
-			return err
+			return nil, err
 		}
 		have[name] = true
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	for _, col := range []string{"cache_hit_tokens", "cache_miss_tokens"} {
-		if have[col] {
-			continue
-		}
-		if _, err := db.Exec("ALTER TABLE api_turns ADD COLUMN " + col + " INTEGER NOT NULL DEFAULT 0"); err != nil {
-			return err
-		}
-	}
-	return nil
+	return have, rows.Err()
 }
 
 func (st *Store) Close() error { return st.db.Close() }
@@ -234,30 +259,75 @@ func scanMeta(row interface{ Scan(...any) error }) (Meta, error) {
 // Append 追加一条消息。
 func (s *Session) Append(m llm.Message) error { return s.save(m, nil) }
 
+// StartRun 在 runs 表新建一行，返回任务 ID；任务结束时调用 FinishRun 收尾。
+// 调用前必须先写入一条消息，确保 sessions 表里已有这一行，否则外键不满足。
+func (s *Session) StartRun() (int64, error) {
+	result, err := s.store.db.Exec(
+		"INSERT INTO runs (session_id, created_at) VALUES (?, ?)", s.Meta.ID, now())
+	if err != nil {
+		return 0, err
+	}
+	return result.LastInsertId()
+}
+
+// RunResult 是一次任务的收尾统计。
+type RunResult struct {
+	StopReason   string
+	Wall         time.Duration
+	ContextBuild time.Duration
+	LLM          time.Duration
+	Tool         time.Duration
+	Approval     time.Duration
+}
+
+// FinishRun 写入任务的结束时间、结束原因和各阶段耗时。
+func (s *Session) FinishRun(id int64, r RunResult) error {
+	_, err := s.store.db.Exec(`
+		UPDATE runs SET finished_at = ?, stop_reason = ?, wall_ms = ?, context_build_ms = ?,
+		                llm_ms = ?, tool_ms = ?, approval_ms = ?
+		WHERE id = ?`,
+		now(), r.StopReason, r.Wall.Milliseconds(), r.ContextBuild.Milliseconds(),
+		r.LLM.Milliseconds(), r.Tool.Milliseconds(), r.Approval.Milliseconds(), id)
+	return err
+}
+
 // Turn 是一次模型请求的统计。
 type Turn struct {
+	RunID        int64 // 所属任务，0 表示不关联（旧数据或测试）
 	FinishReason string
 	Usage        llm.Usage
 	Latency      time.Duration
+	TTFT         time.Duration // 首包耗时，0 表示没有测到
 }
 
 // AppendReply 追加模型回复，同时在 api_turns 记录这次请求。
 func (s *Session) AppendReply(m llm.Message, t Turn) error {
 	return s.save(m, func(tx *sql.Tx, messageID int64) error {
 		_, err := tx.Exec(`
-			INSERT INTO api_turns (session_id, message_id, prompt_tokens, completion_tokens,
+			INSERT INTO api_turns (session_id, message_id, run_id, prompt_tokens, completion_tokens,
 			                       total_tokens, cache_hit_tokens, cache_miss_tokens,
+			                       reasoning_tokens, credit, ttft_ms,
 			                       latency_ms, finish_reason, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			s.Meta.ID, messageID, t.Usage.PromptTokens, t.Usage.CompletionTokens,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			s.Meta.ID, messageID, nullableID(t.RunID), t.Usage.PromptTokens, t.Usage.CompletionTokens,
 			t.Usage.TotalTokens, t.Usage.CachedPromptTokens(), t.Usage.UncachedPromptTokens(),
+			t.Usage.ReasoningTokens(), t.Usage.Credit, t.TTFT.Milliseconds(),
 			t.Latency.Milliseconds(), t.FinishReason, now())
 		return err
 	})
 }
 
+// nullableID 把 0 存成 NULL，用来表示“没有关联”。
+func nullableID(id int64) any {
+	if id == 0 {
+		return nil
+	}
+	return id
+}
+
 // ToolRun 是一次工具调用的结果。Duration 为 0 表示没有执行。
 type ToolRun struct {
+	RunID    int64 // 所属任务，0 表示不关联
 	Call     llm.ToolCall
 	Output   string
 	IsError  bool
@@ -274,11 +344,11 @@ func (s *Session) AppendToolResult(r ToolRun) error {
 		}
 		// 工具结果总是紧跟在发起调用的 assistant 消息之后，所以取最近的一条。
 		_, err := tx.Exec(`
-			INSERT INTO tool_calls (session_id, message_id, call_id, name, args, output,
+			INSERT INTO tool_calls (session_id, message_id, run_id, call_id, name, args, output,
 			                        is_error, duration_ms, created_at)
 			VALUES (?1, (SELECT MAX(id) FROM messages WHERE session_id = ?1 AND role = 'assistant'),
-			        ?2, ?3, ?4, ?5, ?6, ?7, ?8)`,
-			s.Meta.ID, r.Call.ID, r.Call.Function.Name, r.Call.Function.Arguments, r.Output,
+			        ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
+			s.Meta.ID, nullableID(r.RunID), r.Call.ID, r.Call.Function.Name, r.Call.Function.Arguments, r.Output,
 			r.IsError, duration, now())
 		return err
 	})

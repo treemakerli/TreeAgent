@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -391,8 +392,10 @@ func TestPromptMetaReportsCacheUsage(t *testing.T) {
 	c := startWith(t, filepath.Join(t.TempDir(), "a.db"), &scripted{
 		replies: []llm.Message{use("r", "read", `{"path":"."}`), say("好")},
 		usage: []llm.Usage{
-			{PromptTokens: 100, CompletionTokens: 10, TotalTokens: 110, PromptCacheHitTokens: 0, PromptCacheMissTokens: 100},
-			{PromptTokens: 200, CompletionTokens: 20, TotalTokens: 220, PromptCacheHitTokens: 192, PromptCacheMissTokens: 8},
+			{PromptTokens: 100, CompletionTokens: 10, TotalTokens: 110, PromptCacheHitTokens: 0, PromptCacheMissTokens: 100,
+				CompletionTokensDetails: &llm.CompletionTokensDetails{ReasoningTokens: 4}, Credit: 0.01},
+			{PromptTokens: 200, CompletionTokens: 20, TotalTokens: 220, PromptCacheHitTokens: 192, PromptCacheMissTokens: 8,
+				CompletionThinkingTokens: 6, Credit: 0.02},
 		},
 	})
 	c.prompt("2", c.newSession(t.TempDir()), "go")
@@ -407,25 +410,35 @@ func TestPromptMetaReportsCacheUsage(t *testing.T) {
 	if r.StopReason != "end_turn" {
 		t.Fatalf("stopReason = %q", r.StopReason)
 	}
-	want := map[string]int{
-		"steps": 2, "toolCalls": 1, "tokens": 330,
-		"promptTokens": 300, "completionTokens": 30, "cacheHitTokens": 192, "cacheMissTokens": 108,
+	stats := r.Meta.Stats
+	if stats.Steps != 2 || stats.ToolCalls != 1 || stats.Tokens != 330 ||
+		stats.PromptTokens != 300 || stats.CompletionTokens != 30 ||
+		stats.CacheHitTokens != 192 || stats.CacheMissTokens != 108 ||
+		stats.ReasoningTokens != 10 || stats.TTFTMs != 0 || math.Abs(stats.Credit-0.03) > 1e-9 {
+		t.Fatalf("stats = %+v", stats)
 	}
+
+	// 时间类字段值随机器不同，只检查字段齐全且能解析成数字。
 	var raw struct {
 		Meta struct {
-			TreeAgent map[string]int `json:"treeagent"`
+			TreeAgent map[string]json.RawMessage `json:"treeagent"`
 		} `json:"_meta"`
 	}
 	if err := json.Unmarshal(m.Result, &raw); err != nil {
 		t.Fatal(err)
 	}
-	for key, n := range want {
-		if got := raw.Meta.TreeAgent[key]; got != n {
-			t.Errorf("_meta.treeagent.%s = %d，期望 %d", key, got, n)
+	for _, key := range []string{
+		"steps", "toolCalls", "tokens", "promptTokens", "completionTokens", "cacheHitTokens", "cacheMissTokens",
+		"reasoningTokens", "credit", "ttftMs", "throughput",
+		"wallMs", "contextBuildMs", "llmMs", "toolMs", "approvalMs", "overheadMs",
+	} {
+		var v float64
+		if data, ok := raw.Meta.TreeAgent[key]; !ok || json.Unmarshal(data, &v) != nil {
+			t.Errorf("_meta.treeagent 缺少数字字段 %s: %s", key, encode(m))
 		}
 	}
-	if len(raw.Meta.TreeAgent) != len(want) {
-		t.Errorf("_meta.treeagent 字段数 = %d，期望 %d: %s", len(raw.Meta.TreeAgent), len(want), encode(m))
+	if len(raw.Meta.TreeAgent) != 17 {
+		t.Errorf("_meta.treeagent 字段数 = %d，期望 17: %s", len(raw.Meta.TreeAgent), encode(m))
 	}
 }
 

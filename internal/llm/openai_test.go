@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -142,6 +143,91 @@ func TestChatParsesCacheUsage(t *testing.T) {
 				t.Fatalf("缓存命中/未命中 = %d/%d，期望 %d/%d", u.CachedPromptTokens(), u.UncachedPromptTokens(), tc.hit, tc.miss)
 			}
 		})
+	}
+}
+
+func TestChatParsesReasoningAndCredit(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		usage     string
+		reasoning int
+		credit    float64
+	}{
+		{
+			name:      "OpenAI 标准的 completion_tokens_details",
+			usage:     `{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30,"completion_tokens_details":{"reasoning_tokens":8},"credit":0.02}`,
+			reasoning: 8, credit: 0.02,
+		},
+		{
+			name:      "回退到 completion_thinking_tokens",
+			usage:     `{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30,"completion_tokens_details":{"reasoning_tokens":0},"completion_thinking_tokens":6,"credit":0.5}`,
+			reasoning: 6, credit: 0.5,
+		},
+		{
+			name:      "接口不返回推理字段",
+			usage:     `{"prompt_tokens":10,"completion_tokens":20,"total_tokens":30}`,
+			reasoning: 0, credit: 0,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":null}\n\n")
+				fmt.Fprintf(w, "data: {\"choices\":[],\"usage\":%s}\n\n", tc.usage)
+				io.WriteString(w, "data: [DONE]\n\n")
+			})
+			got, err := c.Chat(context.Background(), Request{Model: "m"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Usage.ReasoningTokens() != tc.reasoning {
+				t.Fatalf("reasoning = %d，期望 %d", got.Usage.ReasoningTokens(), tc.reasoning)
+			}
+			if math.Abs(got.Usage.Credit-tc.credit) > 1e-9 {
+				t.Fatalf("credit = %v，期望 %v", got.Usage.Credit, tc.credit)
+			}
+		})
+	}
+}
+
+func TestChatMeasuresTTFT(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		flush := w.(http.Flusher)
+		// 只带 role 的包不算首包。
+		fmt.Fprintln(w, `data: {"choices":[{"delta":{"role":"assistant"},"finish_reason":""}]}`)
+		flush.Flush()
+		time.Sleep(30 * time.Millisecond)
+		// 推理内容比正文先到，应当算首包。
+		fmt.Fprintln(w, `data: {"choices":[{"delta":{"reasoning_content":"想"},"finish_reason":""}]}`)
+		flush.Flush()
+		time.Sleep(40 * time.Millisecond)
+		fmt.Fprintln(w, `data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}`)
+		fmt.Fprintln(w, "data: [DONE]")
+	})
+	start := time.Now()
+	got, err := c.Chat(context.Background(), Request{Model: "m"}, nil)
+	total := time.Since(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Message.Content != "ok" {
+		t.Fatalf("文本 = %q", got.Message.Content)
+	}
+	// 首包应在 role 包之后、正文之前出现；按正文计时的实现会接近 total。
+	if got.TTFT < 15*time.Millisecond || got.TTFT > total-20*time.Millisecond {
+		t.Fatalf("TTFT = %v，total = %v", got.TTFT, total)
+	}
+}
+
+func TestChatNoDeltaMeansNoTTFT(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	})
+	got, err := c.Chat(context.Background(), Request{Model: "m"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.TTFT != 0 {
+		t.Fatalf("没有增量时 TTFT 应为 0，实际 %v", got.TTFT)
 	}
 }
 

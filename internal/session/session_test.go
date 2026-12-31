@@ -153,7 +153,7 @@ func TestLockAlternatesBetweenProcesses(t *testing.T) {
 
 func TestMigrateAddsCacheColumns(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "old.db")
-	// 旧版数据库：api_turns 没有缓存列，里面已经有一条记录。
+	// 旧版数据库：api_turns 没有缓存、推理和 run 列，tool_calls 没有 run_id，runs 表不存在。
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
@@ -164,11 +164,15 @@ func TestMigrateAddsCacheColumns(t *testing.T) {
 		CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, seq INTEGER NOT NULL,
 			role TEXT NOT NULL, content TEXT NOT NULL, tool_calls TEXT, tool_call_id TEXT,
 			created_at TEXT NOT NULL, UNIQUE (session_id, seq));
+		CREATE TABLE tool_calls (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, message_id INTEGER NOT NULL,
+			call_id TEXT NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL, output TEXT NOT NULL,
+			is_error INTEGER NOT NULL, duration_ms INTEGER, created_at TEXT NOT NULL);
 		CREATE TABLE api_turns (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, message_id INTEGER NOT NULL,
 			prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL,
 			latency_ms INTEGER NOT NULL, finish_reason TEXT NOT NULL, created_at TEXT NOT NULL);
 		INSERT INTO sessions VALUES ('s1', 't', 'm', '/w', 'sys', '2026-01-01T00:00:00.000Z');
 		INSERT INTO messages VALUES (1, 's1', 1, 'assistant', 'hi', NULL, NULL, '2026-01-01T00:00:00.000Z');
+		INSERT INTO tool_calls VALUES (1, 's1', 1, 'c1', 'read', '{}', 'ok', 0, 5, '2026-01-01T00:00:00.000Z');
 		INSERT INTO api_turns VALUES (1, 's1', 1, 10, 2, 12, 5, 'stop', '2026-01-01T00:00:00.000Z');
 	`); err != nil {
 		t.Fatal(err)
@@ -180,33 +184,73 @@ func TestMigrateAddsCacheColumns(t *testing.T) {
 	// 重复打开不应报错，相当于迁移可以反复执行。
 	for range 2 {
 		st := openStore(t, path)
-		var total, hit, miss int
-		if err := st.db.QueryRow("SELECT total_tokens, cache_hit_tokens, cache_miss_tokens FROM api_turns WHERE id = 1").
-			Scan(&total, &hit, &miss); err != nil {
+		var total, hit, miss, reasoning, ttft int
+		var credit float64
+		var runID, toolRun sql.NullInt64
+		if err := st.db.QueryRow(`SELECT total_tokens, cache_hit_tokens, cache_miss_tokens,
+			reasoning_tokens, credit, ttft_ms, run_id FROM api_turns WHERE id = 1`).
+			Scan(&total, &hit, &miss, &reasoning, &credit, &ttft, &runID); err != nil {
 			t.Fatal(err)
 		}
-		if total != 12 || hit != 0 || miss != 0 {
-			t.Fatalf("旧记录 = total %d hit %d miss %d", total, hit, miss)
+		if total != 12 || hit != 0 || miss != 0 || reasoning != 0 || credit != 0 || ttft != 0 || runID.Valid {
+			t.Fatalf("旧 api_turns = total %d hit %d miss %d reasoning %d credit %v ttft %d run %v",
+				total, hit, miss, reasoning, credit, ttft, runID)
+		}
+		if err := st.db.QueryRow(`SELECT run_id FROM tool_calls WHERE id = 1`).Scan(&toolRun); err != nil || toolRun.Valid {
+			t.Fatalf("旧 tool_calls run_id 应为空: %v %v", toolRun, err)
 		}
 
-		// 迁移后新记录能写入缓存字段。
+		// 迁移后新任务、模型请求和工具调用都能写入新字段。
 		s, err := st.Load("s1")
 		if err != nil {
 			t.Fatal(err)
 		}
+		run, err := s.StartRun()
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := s.AppendReply(llm.Message{Role: "assistant", Content: "ok"}, Turn{
-			FinishReason: "stop",
+			RunID: run, FinishReason: "stop", TTFT: 250 * time.Millisecond,
 			Usage: llm.Usage{PromptTokens: 20, CompletionTokens: 4, TotalTokens: 24,
-				PromptCacheHitTokens: 16, PromptCacheMissTokens: 4},
+				PromptCacheHitTokens: 16, PromptCacheMissTokens: 4,
+				CompletionTokensDetails: &llm.CompletionTokensDetails{ReasoningTokens: 3}, Credit: 0.25},
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.db.QueryRow("SELECT cache_hit_tokens, cache_miss_tokens FROM api_turns WHERE session_id = 's1' ORDER BY id DESC LIMIT 1").
-			Scan(&hit, &miss); err != nil {
+		call := llm.ToolCall{ID: "c2", Type: "function", Function: llm.FunctionCall{Name: "read", Arguments: "{}"}}
+		if err := s.AppendToolResult(ToolRun{RunID: run, Call: call, Output: "ok", Duration: time.Millisecond}); err != nil {
 			t.Fatal(err)
 		}
-		if hit != 16 || miss != 4 {
-			t.Fatalf("新记录 hit=%d miss=%d", hit, miss)
+		if err := s.FinishRun(run, RunResult{
+			StopReason: "end_turn", Wall: 2 * time.Second, ContextBuild: 10 * time.Millisecond,
+			LLM: time.Second, Tool: 5 * time.Millisecond, Approval: 20 * time.Millisecond,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := st.db.QueryRow(`SELECT cache_hit_tokens, cache_miss_tokens, reasoning_tokens, credit, ttft_ms, run_id
+			FROM api_turns WHERE session_id = 's1' ORDER BY id DESC LIMIT 1`).
+			Scan(&hit, &miss, &reasoning, &credit, &ttft, &runID); err != nil {
+			t.Fatal(err)
+		}
+		if hit != 16 || miss != 4 || reasoning != 3 || credit != 0.25 || ttft != 250 || runID.Int64 != run {
+			t.Fatalf("新 api_turns = hit %d miss %d reasoning %d credit %v ttft %d run %v",
+				hit, miss, reasoning, credit, ttft, runID)
+		}
+		var tools int
+		if err := st.db.QueryRow(`SELECT COUNT(*) FROM tool_calls WHERE run_id = ?`, run).Scan(&tools); err != nil || tools != 1 {
+			t.Fatalf("tool_calls run 关联 = %d, %v", tools, err)
+		}
+		var stop string
+		var finished sql.NullString
+		var wall, contextMs, llmMs, toolMs, approvalMs int
+		if err := st.db.QueryRow(`SELECT stop_reason, finished_at, wall_ms, context_build_ms, llm_ms, tool_ms, approval_ms
+			FROM runs WHERE id = ?`, run).Scan(&stop, &finished, &wall, &contextMs, &llmMs, &toolMs, &approvalMs); err != nil {
+			t.Fatal(err)
+		}
+		if stop != "end_turn" || !finished.Valid || wall != 2000 || contextMs != 10 || llmMs != 1000 || toolMs != 5 || approvalMs != 20 {
+			t.Fatalf("runs = stop %q finished %v wall %d context %d llm %d tool %d approval %d",
+				stop, finished, wall, contextMs, llmMs, toolMs, approvalMs)
 		}
 		st.Close()
 	}
