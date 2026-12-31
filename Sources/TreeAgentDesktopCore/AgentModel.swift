@@ -13,6 +13,13 @@ public struct PendingPermission: Identifiable {
     }
 }
 
+/// 单轮统计（`session/stats`）的查询状态，按 traceId 索引。
+public enum StatsState: Equatable {
+    case loading
+    case loaded(RunStats)
+    case failed(String)
+}
+
 /// 壳子的状态机：持有 swift-acp 的 Client，把协议事件翻译成界面状态。
 @MainActor
 public final class AgentModel: ObservableObject {
@@ -35,6 +42,7 @@ public final class AgentModel: ObservableObject {
     @Published public private(set) var isRunning = false
     @Published public private(set) var pendingPermission: PendingPermission?
     @Published public private(set) var statusText: String?
+    @Published public private(set) var statsState: [String: StatsState] = [:]
     @Published public private(set) var scrollTick = 0
     @Published public var inputText: String = ""
     @Published public var errorMessage: String?
@@ -188,6 +196,7 @@ public final class AgentModel: ObservableObject {
             currentCWD = cwd
             items = []
             statusText = nil
+            statsState = [:]
             pendingPermission = nil
             UserDefaults.standard.set(cwd, forKey: Self.lastCWDKey)
             scrollTick += 1
@@ -205,6 +214,7 @@ public final class AgentModel: ObservableObject {
         currentCWD = info.cwd
         items = []
         statusText = nil
+        statsState = [:]
         pendingPermission = nil
 
         do {
@@ -226,7 +236,7 @@ public final class AgentModel: ObservableObject {
         guard !text.isEmpty, !isRunning, let sessionId = currentSessionId, phase == .ready else { return }
 
         inputText = ""
-        items.append(.user(id: UUID(), text: text))
+        items.append(.user(id: UUID(), text: text, traceId: nil))
         isRunning = true
         statusText = nil
         scrollTick += 1
@@ -241,6 +251,9 @@ public final class AgentModel: ObservableObject {
                 guard let self else { return }
                 self.isRunning = false
                 self.statusText = self.stopDescription(response)
+                if let traceId = TraceMeta.traceId(in: response._meta) {
+                    ChatReducer.attachTraceId(traceId, to: &self.items)
+                }
                 self.scrollTick += 1
                 await self.refreshSessions()
             } catch {
@@ -258,6 +271,46 @@ public final class AgentModel: ObservableObject {
         let client = self.client
         Task {
             try? await client.cancelSession(sessionId: SessionId(sessionId))
+        }
+    }
+
+    // MARK: 单轮统计
+
+    /// 点了统计按钮：还没查过就查一次并展开，已展开就收起。
+    /// 查询失败后再点一次会重新查。
+    public func toggleStats(traceId: String) {
+        guard phase == .ready, let sessionId = currentSessionId else { return }
+        if case .loading? = statsState[traceId] { return }
+        if case .loaded? = statsState[traceId] {
+            statsState.removeValue(forKey: traceId)
+            return
+        }
+        statsState[traceId] = .loading
+
+        let client = self.client
+        Task { [weak self] in
+            do {
+                let response = try await client.sendRequest(
+                    method: "session/stats",
+                    params: StatsParams(sessionId: sessionId, traceId: traceId),
+                    timeout: 10
+                )
+                guard let self, self.currentSessionId == sessionId else { return }
+                if let error = response.error {
+                    self.statsState[traceId] = .failed(error.message)
+                    return
+                }
+                guard let result = response.result, !(result.value is NSNull) else {
+                    self.statsState[traceId] = .failed("TreeAgent 没有返回统计结果")
+                    return
+                }
+                let data = try JSONEncoder().encode(result)
+                let stats = try JSONDecoder().decode(RunStats.self, from: data)
+                self.statsState[traceId] = .loaded(stats)
+            } catch {
+                guard let self, self.currentSessionId == sessionId else { return }
+                self.statsState[traceId] = .failed(Self.describe(error))
+            }
         }
     }
 
@@ -285,15 +338,11 @@ public final class AgentModel: ObservableObject {
     private func receive(_ notification: JSONRPCNotification) {
         guard notification.method == "session/update", let params = notification.params else { return }
         guard let data = try? JSONEncoder().encode(params),
-              let note = try? JSONDecoder().decode(SessionUpdateNotification.self, from: data) else {
+              let update = try? JSONDecoder().decode(ReplayedUpdate.self, from: data) else {
             return
         }
-        handleUpdate(note)
-    }
-
-    private func handleUpdate(_ note: SessionUpdateNotification) {
-        guard note.sessionId.value == currentSessionId else { return }
-        ChatReducer.apply(note.update, to: &items)
+        guard update.sessionId.value == currentSessionId else { return }
+        ChatReducer.apply(update.update, traceId: update.traceId, to: &items)
         scrollTick += 1
     }
 

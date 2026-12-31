@@ -18,6 +18,18 @@ runTest("DisplayHelpers") {
 runTest("PromptSummary") {
     testPromptSummary()
 }
+runTest("ReplayedUpdate") {
+    testReplayedUpdate()
+}
+runTest("ChatRounds") {
+    testChatRounds()
+}
+runTest("SessionStatsDecoding") {
+    testSessionStatsDecoding()
+}
+runTest("StatsText") {
+    testStatsText()
+}
 
 if Check.failures.isEmpty {
     print("全部通过：\(Check.checks) 个断言")

@@ -5,15 +5,26 @@ import TreeAgentDesktopCore
 struct ChatView: View {
     @ObservedObject var model: AgentModel
 
+    /// 轮末 item 下标 → 该轮 traceId（旧会话没有 traceId，不出按钮）。
+    private var roundEnds: [Int: String] {
+        ChatRounds.traceIdByRoundEnd(model.items)
+    }
+
     var body: some View {
+        let roundEnds = self.roundEnds
         VStack(spacing: 0) {
             ChatHeader(model: model)
 
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
-                        ForEach(model.items) { item in
-                            ChatRow(item: item)
+                        ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
+                            VStack(alignment: .leading, spacing: 8) {
+                                ChatRow(item: item)
+                                if let traceId = roundEnds[index] {
+                                    RoundStatsSection(model: model, traceId: traceId)
+                                }
+                            }
                         }
                         Color.clear.frame(height: 1).id("bottom")
                     }
@@ -85,7 +96,7 @@ private struct ChatRow: View {
 
     var body: some View {
         switch item {
-        case .user(_, let text):
+        case .user(_, let text, _):
             UserBubble(text: text)
         case .assistant(_, let text):
             AssistantBubble(text: text)

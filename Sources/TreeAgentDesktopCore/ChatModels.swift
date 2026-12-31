@@ -68,16 +68,29 @@ public struct ToolItem: Identifiable {
 // MARK: - 对话流
 
 public enum ChatItem: Identifiable {
-    case user(id: UUID, text: String)
+    /// traceId 在实时任务里要等 `session/prompt` 回复才知道（之后回填），
+    /// 历史重放里直接来自 `session/update` 的 `update._meta.treeagent.traceId`。
+    case user(id: UUID, text: String, traceId: String?)
     case assistant(id: UUID, text: String)
     case tool(ToolItem)
 
     public var id: String {
         switch self {
-        case .user(let id, _): return "user-\(id.uuidString)"
+        case .user(let id, _, _): return "user-\(id.uuidString)"
         case .assistant(let id, _): return "assistant-\(id.uuidString)"
         case .tool(let tool): return "tool-\(tool.id)"
         }
+    }
+
+    public var isUser: Bool {
+        if case .user = self { return true }
+        return false
+    }
+
+    /// 只有 user 消息记录所属任务的 traceId（一条 user 消息开启一轮）。
+    public var traceId: String? {
+        if case .user(_, _, let traceId) = self { return traceId }
+        return nil
     }
 
     public var toolID: String? {
@@ -93,14 +106,16 @@ public enum ChatItem: Identifiable {
 
 /// 把 ACP 的 session/update 归并成 UI 可以直接渲染的对话流。
 public enum ChatReducer {
-    public static func apply(_ update: SessionUpdate, to items: inout [ChatItem]) {
+    /// traceId 非空表示这条 update 属于某个已知任务（历史重放时由 update._meta 带出），
+    /// 记到该轮的 user 消息上；实时 update 不带 traceId，结束后再回填。
+    public static func apply(_ update: SessionUpdate, traceId: String? = nil, to items: inout [ChatItem]) {
         switch update {
         case .userMessageChunk(let block):
             guard let text = block.plainText, !text.isEmpty else { return }
-            if case .user(let id, let existing)? = items.last {
-                items[items.count - 1] = .user(id: id, text: existing + text)
+            if case .user(let id, let existing, let oldTrace)? = items.last {
+                items[items.count - 1] = .user(id: id, text: existing + text, traceId: oldTrace ?? traceId)
             } else {
-                items.append(.user(id: UUID(), text: text))
+                items.append(.user(id: UUID(), text: text, traceId: traceId))
             }
 
         case .agentMessageChunk(let block):
@@ -135,6 +150,37 @@ public enum ChatReducer {
             // 目前 TreeAgent 只发上面几种；plan / 思考块等以后再加。
             break
         }
+    }
+
+    /// 实时任务结束时把 `session/prompt` 回复里的 traceId 回填到当前轮（最后一条 user 消息）。
+    @discardableResult
+    public static func attachTraceId(_ traceId: String, to items: inout [ChatItem]) -> Bool {
+        guard let index = items.lastIndex(where: { $0.isUser }) else { return false }
+        guard case .user(let id, let text, _) = items[index] else { return false }
+        items[index] = .user(id: id, text: text, traceId: traceId)
+        return true
+    }
+}
+
+/// 对话流按轮切分：一条 user 消息开启一轮，到下一条 user 消息之前都属于这一轮
+/// （中间可以有多步 assistant 文本和工具调用）。
+public enum ChatRounds {
+    /// 返回「轮末 item 下标 → traceId」；没有 traceId 的轮（旧会话 / 正在执行）不返回。
+    public static func traceIdByRoundEnd(_ items: [ChatItem]) -> [Int: String] {
+        var result: [Int: String] = [:]
+        var roundTrace: String?
+        for (index, item) in items.enumerated() {
+            if item.isUser {
+                roundTrace = item.traceId
+            }
+            let isRoundEnd = index == items.count - 1 || items[index + 1].isUser
+            guard isRoundEnd else { continue }
+            if let traceId = roundTrace {
+                result[index] = traceId
+            }
+            roundTrace = nil
+        }
+        return result
     }
 }
 

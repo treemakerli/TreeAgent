@@ -12,7 +12,7 @@ import TreeAgentDesktopCore
 func printItems(_ items: [ChatItem], limit: Int = 8) {
     for item in items.prefix(limit) {
         switch item {
-        case .user(_, let text):
+        case .user(_, let text, _):
             print("  user: \(text.prefix(50))")
         case .assistant(_, let text):
             print("  assistant: \(text.prefix(50))")
@@ -20,6 +20,25 @@ func printItems(_ items: [ChatItem], limit: Int = 8) {
             print("  tool: [\(tool.status.rawValue)] \(tool.title.prefix(50)) content=\(tool.content.count)")
         }
     }
+}
+
+/// 模拟点击「本轮统计」按钮，等 session/stats 返回。
+@MainActor
+func loadStats(_ model: AgentModel, traceId: String) async -> RunStats? {
+    model.toggleStats(traceId: traceId)
+    let deadline = Date().addingTimeInterval(10)
+    while Date() < deadline {
+        if case .loaded(let stats)? = model.statsState[traceId] {
+            return stats
+        }
+        if case .failed(let message)? = model.statsState[traceId] {
+            print("stats failed (\(traceId.prefix(8))): \(message)")
+            return nil
+        }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+    }
+    print("stats timeout (\(traceId.prefix(8)))")
+    return nil
 }
 
 @MainActor
@@ -74,6 +93,22 @@ func runSmoke() async -> Int32 {
             model.shutdown()
             return 1
         }
+        let replayRounds = ChatRounds.traceIdByRoundEnd(model.items)
+        print("replay rounds with traceId: \(replayRounds.count) (旧版 TreeAgent 写的会话可能没有)")
+        if let replayTrace = replayRounds.max(by: { $0.key < $1.key })?.value {
+            guard let stats = await loadStats(model, traceId: replayTrace) else {
+                print("SMOKE FAIL: 重放轮次的 session/stats 查询失败")
+                model.shutdown()
+                return 1
+            }
+            print("replay stats: \(StatsText.overview(stats).joined(separator: " | "))")
+            print("replay stats detail: rounds=\(stats.rounds.count) tools=\(stats.tools.count) spans=\(stats.spans.count)")
+            guard stats.traceId == replayTrace, stats.steps == stats.rounds.count else {
+                print("SMOKE FAIL: 重放轮次统计与 trace 对不上")
+                model.shutdown()
+                return 1
+            }
+        }
     } else {
         print("跳过历史重放：没有可用的历史会话")
     }
@@ -116,6 +151,28 @@ func runSmoke() async -> Int32 {
         if let error = model.errorMessage {
             print("prompt error: \(error)")
         }
+        let promptRounds = ChatRounds.traceIdByRoundEnd(model.items)
+        print("prompt rounds with traceId: \(promptRounds.count)")
+        guard let promptTrace = promptRounds.max(by: { $0.key < $1.key })?.value else {
+            print("SMOKE FAIL: prompt 结束后本轮没有 traceId")
+            model.shutdown()
+            return 1
+        }
+        guard let stats = await loadStats(model, traceId: promptTrace) else {
+            print("SMOKE FAIL: 实时轮次的 session/stats 查询失败")
+            model.shutdown()
+            return 1
+        }
+        print("prompt stats: \(StatsText.overview(stats).joined(separator: " | "))")
+        print("prompt stats detail: rounds=\(stats.rounds.count) tools=\(stats.tools.count) spans=\(stats.spans.count)")
+        guard stats.traceId == promptTrace, stats.steps == stats.rounds.count, stats.wallMs > 0 else {
+            print("SMOKE FAIL: 实时轮次统计与 trace 对不上")
+            model.shutdown()
+            return 1
+        }
+        // 再点一次收起
+        model.toggleStats(traceId: promptTrace)
+        print("stats collapsed: \(model.statsState[promptTrace] == nil)")
         let created = FileManager.default.fileExists(atPath: targetPath)
         print("file created: \(created) (\(filename))")
         if !created {

@@ -14,6 +14,8 @@ TreeAgent 的 macOS 图形壳子（SwiftUI + [swift-acp](https://github.com/wied
 - 改动 diff：write/edit 的 `diff` 内容带新增/删除着色（LCS 行级 diff）
 - 权限确认：写文件/编辑/执行命令时弹出卡片，允许 / 拒绝 / 中断任务
 - 中断执行中任务；结束时显示原因和 `_meta.treeagent` 统计（步数、工具次数、tokens）
+- 每轮对话右下方有「本轮统计」按钮：点击才调 `session/stats`，展开该轮的概览、耗时拆分、
+  每次模型请求（rounds）、工具聚合（tools）和时间线（spans）；历史重放轮次同样可用
 
 ## 目录结构
 
@@ -22,9 +24,12 @@ Sources/TreeAgentDesktopCore/   状态机与纯逻辑（可测试，不依赖 Sw
   AgentLocator.swift            查找 treeagent 的可执行文件
   AgentModel.swift              @MainActor ObservableObject，包住 swift-acp Client
   AgentUIDelegate.swift         权限等反向请求接回 UI
-  ChatModels.swift              session/update → ChatItem 的归并逻辑
+  ChatModels.swift              session/update → ChatItem 的归并逻辑、按轮切分
+  PromptSummary.swift           prompt 回复 _meta 的一行摘要文案
+  SessionStats.swift            traceId 提取、session/stats 模型与展示文案
   LineDiff.swift                行级 diff（给 diff 着色）
 Sources/TreeAgentDesktop/       SwiftUI 界面
+  RoundStatsView.swift          「本轮统计」按钮与统计卡片
 Tests/TreeAgentDesktopCoreTests 核心逻辑测试（不依赖 XCTest / Swift Testing）
 Tests/Smoke/main.swift          对着真实 treeagent 进程的冒烟脚本
 scripts/build-treeagent.sh      按 TreeAgent.version 构建 treeagent（发布期 / CI 用）
@@ -57,7 +62,7 @@ open build/TreeAgent.app
 - `TREEAGENT_DESKTOP_OPEN_SESSION=<sessionId>`：启动后直接打开指定会话
 - `SHELL=/bin/sh`：在无交互终端的自动化环境（CI、脚本）里跑冒烟时建议加上，避免 swift-acp 启动 login shell 时卡住
 
-冒烟脚本（对着真实进程，验证启动 / initialize / 新建会话 / 重放历史）：
+冒烟脚本（对着真实进程，验证启动 / initialize / 新建会话 / 重放历史 / 本轮统计）：
 
 ```bash
 SHELL=/bin/sh TREEAGENT_BIN="$PWD/build/TreeAgent.app/Contents/Resources/treeagent" swift run TreeAgentSmoke
@@ -89,6 +94,8 @@ CI（`.github/workflows/release.yml`）：
 - 启动会话固定传 `mcpServers: []`（TreeAgent 暂不支持 MCP）。
 - 权限确认：只有回复 `outcome: "selected"` 且 `optionId: "allow"` 才执行；中断任务时壳子回 `cancelled` 并发送 `session/cancel`。
 - `session/load` 会先重放历史再回复，壳子先清空当前对话，再接收 `user_message_chunk` / `agent_message_chunk` / `tool_call` 重放。
+- 每轮的 `traceId`：历史重放时来自每条 `session/update` 里 `update._meta.treeagent.traceId`（swift-acp 的 `SessionUpdate` 会丢掉 update 内的 `_meta`，壳子用 `ReplayedUpdate` 自己解出来并记到该轮 user 消息上）；实时任务时 update 不带，等 `session/prompt` 回复后从回复的 `_meta.treeagent.traceId` 回填到当前轮。旧版 TreeAgent 写的会话没有 traceId，不显示「本轮统计」按钮。
+- 「本轮统计」点击时才发 `session/stats`（参数 `sessionId` + `traceId`），按 traceId 缓存结果，再点一次收起；失败时在按钮下方显示错误，再点会重试。
 - 壳子声明不支持文件系统和终端委托能力（`fs=false, terminal=false`），TreeAgent 自带工具，不会回调这两类请求。
 - 详细协议说明见 TreeAgent 仓库 `docs/protocol.md`。
 
@@ -99,4 +106,4 @@ CI（`.github/workflows/release.yml`）：
 - agent 进程异常退出后不会自动重启，需要重开 App。
 - swift-acp 在 `launch` 时会同步执行用户的 login shell 加载环境变量；如果 shell 配置很慢或异常，启动可能被拖住（上游行为）。
 - 未做签名 / 公证流程，CI 产物仅 arm64 或 x86_64 单架构。
-- TreeAgent 的 ACP 改动目前还在 `dev/acp` 分支，`TreeAgent.version` 先 pin 在该分支的 commit 上；合入 main 后更新 ref 即可。
+- `TreeAgent.version` 固定在 TreeAgent main 的 commit 上（当前依赖 `session/stats` 与重放 update 带 traceId）；升级时改 ref 后重新打包。

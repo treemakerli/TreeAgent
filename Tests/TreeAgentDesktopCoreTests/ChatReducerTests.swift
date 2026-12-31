@@ -25,7 +25,7 @@ func testChatReducer() {
         """), to: &items)
 
         Check.equal(items.count, 2)
-        if case .user(_, let userText) = items[0] {
+        if case .user(_, let userText, _) = items[0] {
             Check.equal(userText, "帮我看看代码")
         } else {
             Check.fail("第一条应为用户消息")

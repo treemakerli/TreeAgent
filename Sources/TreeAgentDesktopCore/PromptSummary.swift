@@ -37,7 +37,7 @@ public enum PromptSummary {
         return parts.joined(separator: " · ")
     }
 
-    private static func stopText(_ stopReason: StopReason) -> String {
+    public static func stopText(_ stopReason: StopReason) -> String {
         switch stopReason {
         case .endTurn: return "完成"
         case .maxTokens: return "达到最大输出 token"
