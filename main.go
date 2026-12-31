@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -29,7 +30,15 @@ const usage = `用法:
   treeagent [选项]              交互模式
   treeagent [选项] -p "任务"    执行一个任务后退出
   treeagent sessions            列出历史会话
+  treeagent models list         查看模型别名
+  treeagent models set <别名> --provider <接口> --model <模型名> [--thinking enabled|disabled] [--effort low|high|max]
+  treeagent models rm <别名>    删除模型别名
+  treeagent models default [别名]  查看或修改默认模型
+  treeagent key list            查看各接口的 key 是否已设置
+  treeagent key set <接口> [key]   设置或删除 key，不传 key 时从标准输入读取
   treeagent [选项] acp          供图形客户端调用，协议见 docs/protocol.md
+
+配置文件: ~/.treeagent/config.json
 
 选项:
 `
@@ -57,7 +66,7 @@ func run() error {
 	prompt := flag.String("p", "", "执行一个任务后退出")
 	resume := flag.String("s", "", "恢复指定 ID 的会话（沿用原来的工作目录和模型）")
 	dir := flag.String("C", ".", "工作目录")
-	model := flag.String("model", "", "覆盖配置里的模型")
+	model := flag.String("model", "", "模型别名，默认用配置里的 default_model")
 	maxSteps := flag.Int("max-steps", 20, "每个任务最多请求模型的次数")
 	yes := flag.Bool("y", false, "不再逐次确认，直接执行 write、edit、bash")
 	flag.Usage = func() {
@@ -71,26 +80,25 @@ func run() error {
 		return err
 	}
 	dbPath := filepath.Join(home, "treeagent.db")
+	configPath := config.Path(home)
 
-	serveACP := flag.NArg() == 1 && flag.Arg(0) == "acp"
+	args := flag.Args()
+	serveACP := len(args) == 1 && args[0] == "acp"
 	switch {
-	case flag.NArg() == 1 && flag.Arg(0) == "sessions":
+	case len(args) == 1 && args[0] == "sessions":
 		return listSessions(dbPath)
-	case flag.NArg() > 0 && !serveACP:
-		return usageError(fmt.Errorf("无法识别的参数 %q，任务请用 -p 传入，选项要写在子命令前面", flag.Arg(0)))
-	case serveACP && (*prompt != "" || *resume != "" || *dir != "."):
-		return usageError(errors.New("acp 模式下任务、会话和工作目录由客户端指定，不能用 -p、-s、-C"))
+	case len(args) > 0 && args[0] == "models":
+		return runModels(configPath, os.Stdout, args)
+	case len(args) > 0 && args[0] == "key":
+		return runKeys(configPath, os.Stdin, os.Stdout, args)
+	case len(args) > 0 && !serveACP:
+		return usageError(fmt.Errorf("无法识别的参数 %q，任务请用 -p 传入，选项要写在子命令前面", args[0]))
+	case serveACP && (*prompt != "" || *resume != "" || *dir != "." || *model != ""):
+		return usageError(errors.New("acp 模式下任务、会话、工作目录和模型由客户端指定，不能用 -p、-s、-C、-model"))
 	case *maxSteps < 1:
 		return usageError(errors.New("-max-steps 必须大于 0"))
 	}
 
-	cfg, err := config.Load(filepath.Join(home, "env"))
-	if err != nil {
-		return usageError(err)
-	}
-	if *model != "" {
-		cfg.Model = *model
-	}
 	cwd, err := filepath.Abs(*dir)
 	if err != nil {
 		return err
@@ -99,22 +107,54 @@ func run() error {
 		return usageError(fmt.Errorf("工作目录 %s 不存在", cwd))
 	}
 
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		return usageError(err)
+	}
+
+	// 每次请求前重新读配置，改 key 或模型后不用重启进程就生效。
+	router := llm.NewRouter(func(provider string) (llm.Target, error) {
+		current, err := config.Load(configPath)
+		if err != nil {
+			return llm.Target{}, err
+		}
+		baseURL, key, err := current.Target(provider)
+		if err != nil {
+			return llm.Target{}, err
+		}
+		return llm.Target{BaseURL: baseURL, APIKey: key}, nil
+	})
+
 	store, err := session.OpenStore(dbPath)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
 
-	client := llm.NewOpenAI(cfg.BaseURL, cfg.APIKey)
 	if serveACP {
 		return runACP(&acp.Server{
-			Store: store, Client: client, Model: cfg.Model, MaxSteps: *maxSteps, AutoApprove: *yes,
+			Store: store, Client: router, ConfigPath: configPath, MaxSteps: *maxSteps, AutoApprove: *yes,
 		})
+	}
+
+	// 新会话使用的模型快照；恢复会话沿用库里的快照，不需要解析默认模型。
+	var modelSnapshot string
+	var modelParams llm.ModelParams
+	if *resume == "" {
+		resolved, err := cfg.Resolve(*model)
+		if err != nil {
+			return usageError(err)
+		}
+		// 提前检查密钥，避免任务开始后才发现没配置。
+		if _, err := cfg.Key(resolved.Provider); err != nil {
+			return usageError(err)
+		}
+		modelSnapshot, modelParams = resolved.Snapshot(), resolved.Params()
 	}
 
 	app := &app{lines: readLines(), autoApprove: *yes}
 	app.agent = &agent.Agent{
-		Client:   client,
+		Client:   router,
 		MaxSteps: *maxSteps,
 		Hooks: agent.Hooks{
 			OnText:       app.printText,
@@ -128,7 +168,8 @@ func run() error {
 			return store.Load(*resume)
 		}
 		return store.Create(session.Meta{
-			Title: shorten(title, 60), Model: cfg.Model, CWD: cwd, SystemPrompt: agent.SystemPrompt(cwd),
+			Title: shorten(title, 60), Model: modelSnapshot, ModelParams: modelParams,
+			CWD: cwd, SystemPrompt: agent.SystemPrompt(cwd),
 		})
 	}
 
@@ -136,6 +177,183 @@ func run() error {
 		return app.handle(*prompt)
 	}
 	return app.repl()
+}
+
+// runModels 处理 treeagent models 子命令，读写 config.json 里的模型别名表。
+func runModels(configPath string, out io.Writer, args []string) error {
+	sub := "list"
+	if len(args) > 1 {
+		sub = args[1]
+	}
+	switch sub {
+	case "list":
+		if len(args) > 2 {
+			return usageError(errors.New("用法: treeagent models list"))
+		}
+		cfg, err := config.Load(configPath)
+		if err != nil {
+			return err
+		}
+		printModels(cfg, out)
+		return nil
+	case "set":
+		fs := flag.NewFlagSet("models set", flag.ContinueOnError)
+		provider := fs.String("provider", "", "内置接口：copilot 或 deepseek")
+		modelName := fs.String("model", "", "接口里的模型名")
+		thinking := fs.String("thinking", "", "thinking 模式：enabled 或 disabled")
+		effort := fs.String("effort", "", "推理强度：low、high 或 max")
+		if len(args) < 3 {
+			return usageError(errors.New("用法: treeagent models set <别名> --provider <接口> --model <模型名> [--thinking enabled|disabled] [--effort low|high|max]"))
+		}
+		alias := args[2]
+		if err := fs.Parse(args[3:]); err != nil {
+			return usageError(err)
+		}
+		if fs.NArg() > 0 {
+			return usageError(fmt.Errorf("无法识别的参数 %q", fs.Arg(0)))
+		}
+		if *provider == "" || *modelName == "" {
+			return usageError(errors.New("models set 需要 --provider 和 --model"))
+		}
+		cfg, err := config.Load(configPath)
+		if err != nil {
+			return err
+		}
+		m := config.Model{Provider: *provider, Model: *modelName, Thinking: *thinking, Effort: *effort}
+		if err := cfg.SetModel(alias, m); err != nil {
+			return usageError(err)
+		}
+		fmt.Fprintf(out, "已设置模型 %s：%s/%s%s\n", alias, m.Provider, m.Model, paramsText(m.Thinking, m.Effort))
+		return nil
+	case "rm":
+		if len(args) != 3 {
+			return usageError(errors.New("用法: treeagent models rm <别名>"))
+		}
+		cfg, err := config.Load(configPath)
+		if err != nil {
+			return err
+		}
+		if err := cfg.DeleteModel(args[2]); err != nil {
+			return usageError(err)
+		}
+		fmt.Fprintf(out, "已删除模型 %s\n", args[2])
+		return nil
+	case "default":
+		if len(args) > 3 {
+			return usageError(errors.New("用法: treeagent models default [别名]"))
+		}
+		cfg, err := config.Load(configPath)
+		if err != nil {
+			return err
+		}
+		if len(args) == 3 {
+			if err := cfg.SetDefaultModel(args[2]); err != nil {
+				return usageError(err)
+			}
+			fmt.Fprintf(out, "默认模型已设为 %s\n", args[2])
+			return nil
+		}
+		resolved, err := cfg.Resolve("")
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "%s（%s）\n", cfg.DefaultModel, resolved.Snapshot())
+		return nil
+	default:
+		return usageError(fmt.Errorf("models 不支持子命令 %q：可用 list、set、rm、default", sub))
+	}
+}
+
+func printModels(cfg *config.Config, out io.Writer) {
+	for _, alias := range cfg.ModelNames() {
+		m := cfg.Models[alias]
+		marker := " "
+		if alias == cfg.DefaultModel {
+			marker = "*"
+		}
+		fmt.Fprintf(out, "%s %-12s %s/%s%s\n", marker, alias, m.Provider, m.Model, paramsText(m.Thinking, m.Effort))
+	}
+}
+
+func paramsText(thinking, effort string) string {
+	var parts []string
+	if thinking != "" {
+		parts = append(parts, "thinking="+thinking)
+	}
+	if effort != "" {
+		parts = append(parts, "effort="+effort)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "（" + strings.Join(parts, ", ") + "）"
+}
+
+// runKeys 处理 treeagent key 子命令。key 只写不读，输出里不出现明文。
+func runKeys(configPath string, in io.Reader, out io.Writer, args []string) error {
+	sub := "list"
+	if len(args) > 1 {
+		sub = args[1]
+	}
+	switch sub {
+	case "list":
+		if len(args) > 2 {
+			return usageError(errors.New("用法: treeagent key list"))
+		}
+		cfg, err := config.Load(configPath)
+		if err != nil {
+			return err
+		}
+		printKeys(cfg, out)
+		return nil
+	case "set":
+		if len(args) < 3 || len(args) > 4 {
+			return usageError(errors.New("用法: treeagent key set <provider> [key]（不传 key 时从标准输入读取一行）"))
+		}
+		provider := args[2]
+		var key string
+		if len(args) == 4 {
+			key = args[3]
+		} else {
+			line, err := bufio.NewReader(in).ReadString('\n')
+			if err != nil && !errors.Is(err, io.EOF) {
+				return err
+			}
+			key = line
+		}
+		cfg, err := config.Load(configPath)
+		if err != nil {
+			return err
+		}
+		key = strings.TrimSpace(key)
+		if err := cfg.SetKey(provider, key); err != nil {
+			return usageError(err)
+		}
+		if key == "" {
+			fmt.Fprintf(out, "已删除 %s 在配置文件里的 key\n", provider)
+		} else {
+			fmt.Fprintf(out, "已保存 %s 的 key 到 %s\n", provider, configPath)
+		}
+		if p, ok := config.ProviderByID(provider); ok && cfg.KeySource(provider) == "env" {
+			fmt.Fprintf(out, "注意：环境变量 %s 已设置，优先于配置文件\n", p.KeyEnv)
+		}
+		return nil
+	default:
+		return usageError(fmt.Errorf("key 不支持子命令 %q：可用 list、set", sub))
+	}
+}
+
+func printKeys(cfg *config.Config, out io.Writer) {
+	for _, p := range config.Providers() {
+		status := "未设置（可设置环境变量 " + p.KeyEnv + "，或执行 treeagent key set " + p.ID + "）"
+		switch cfg.KeySource(p.ID) {
+		case "env":
+			status = "已设置（来自环境变量 " + p.KeyEnv + "）"
+		case "config":
+			status = "已设置（来自 config.json，环境变量 " + p.KeyEnv + " 优先）"
+		}
+		fmt.Fprintf(out, "%-8s %s\n", p.ID, status)
+	}
 }
 
 func runACP(server *acp.Server) error {

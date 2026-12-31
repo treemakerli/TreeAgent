@@ -35,12 +35,95 @@ type newSessionParams struct {
 }
 
 type newSessionResult struct {
-	SessionID string `json:"sessionId"`
+	SessionID     string                `json:"sessionId"`
+	ConfigOptions []sessionConfigOption `json:"configOptions"`
 }
 
 type loadSessionParams struct {
 	SessionID string `json:"sessionId"`
 	newSessionParams
+}
+
+type loadSessionResult struct {
+	ConfigOptions []sessionConfigOption `json:"configOptions"`
+}
+
+// sessionConfigOption 是 ACP 的会话配置项，目前只暴露「模型」一个下拉选项。
+type sessionConfigOption struct {
+	ID           string                      `json:"id"`
+	Name         string                      `json:"name"`
+	Category     string                      `json:"category,omitempty"` // model
+	Type         string                      `json:"type"`               // select
+	CurrentValue string                      `json:"currentValue"`
+	Options      []sessionConfigSelectOption `json:"options"`
+}
+
+type sessionConfigSelectOption struct {
+	Value string `json:"value"` // 模型别名，或 provider/model 快照
+	Name  string `json:"name"`
+}
+
+// setConfigOptionParams 是 session/set_config_option 的参数。value 是 select 值，type 可省略。
+type setConfigOptionParams struct {
+	SessionID string `json:"sessionId"`
+	ConfigID  string `json:"configId"`
+	Value     struct {
+		Type  string `json:"type"`
+		Value string `json:"value"`
+	} `json:"value"`
+}
+
+type setConfigOptionResult struct {
+	ConfigOptions []sessionConfigOption `json:"configOptions"`
+}
+
+// configOptionUpdate 是配置项变化时推给客户端的 session/update。
+type configOptionUpdate struct {
+	SessionUpdate string                `json:"sessionUpdate"` // config_option_update
+	ConfigOptions []sessionConfigOption `json:"configOptions"`
+}
+
+// 以下是 TreeAgent 的扩展方法 _treeagent/* 的参数和返回。
+
+type treeagentModelsResult struct {
+	DefaultModel string                `json:"defaultModel"`
+	Models       []treeagentModelEntry `json:"models"`
+}
+
+type treeagentModelEntry struct {
+	Alias    string `json:"alias"`
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Thinking string `json:"thinking,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+	Default  bool   `json:"default"`
+}
+
+type treeagentModelParams struct {
+	Alias    string `json:"alias"`
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
+	Thinking string `json:"thinking"`
+	Effort   string `json:"effort"`
+}
+
+type treeagentAliasParams struct {
+	Alias string `json:"alias"`
+}
+
+type treeagentKeysResult struct {
+	Keys []treeagentKeyEntry `json:"keys"`
+}
+
+type treeagentKeyEntry struct {
+	Provider string `json:"provider"`
+	Env      string `json:"env"`
+	Source   string `json:"source"` // env | config | 空（未配置），不返回明文
+}
+
+type treeagentKeySetParams struct {
+	Provider string `json:"provider"`
+	Key      string `json:"key"` // 空表示删除 config.json 里的密钥
 }
 
 type listSessionsParams struct {

@@ -28,7 +28,7 @@ const version = "0.1.0"
 type Server struct {
 	Store       *session.Store
 	Client      llm.Client
-	Model       string // 新会话使用的模型
+	ConfigPath  string // ~/.treeagent/config.json，每次操作重新读取
 	MaxSteps    int
 	AutoApprove bool
 
@@ -129,6 +129,20 @@ func (s *Server) dispatch(m message) (any, *rpcError) {
 		return s.listSessions(m.Params)
 	case "session/stats":
 		return s.stats(m.Params)
+	case "session/set_config_option":
+		return s.setConfigOption(m.Params)
+	case "_treeagent/models/list":
+		return s.modelsList(m.Params)
+	case "_treeagent/models/set":
+		return s.modelsSet(m.Params)
+	case "_treeagent/models/delete":
+		return s.modelsDelete(m.Params)
+	case "_treeagent/models/set_default":
+		return s.modelsSetDefault(m.Params)
+	case "_treeagent/keys/list":
+		return s.keysList(m.Params)
+	case "_treeagent/keys/set":
+		return s.keysSet(m.Params)
 	default:
 		return nil, errorf(codeMethodNotFound, "不支持的方法 %q", m.Method)
 	}
@@ -142,15 +156,30 @@ func (s *Server) newSession(raw json.RawMessage) (any, *rpcError) {
 	if err := p.validate(); err != nil {
 		return nil, err
 	}
+	cfg, rpcErr := s.loadConfig()
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
+	// 新会话使用当前配置里的默认模型；之后会用快照存在 sessions.model 里。
+	resolved, err := cfg.Resolve("")
+	if err != nil {
+		return nil, errorf(codeInternal, "%v", err)
+	}
 	cwd := filepath.Clean(p.CWD)
-	created, err := s.Store.Create(session.Meta{Model: s.Model, CWD: cwd, SystemPrompt: agent.SystemPrompt(cwd)})
+	created, err := s.Store.Create(session.Meta{
+		Model: resolved.Snapshot(), ModelParams: resolved.Params(),
+		CWD: cwd, SystemPrompt: agent.SystemPrompt(cwd),
+	})
 	if err != nil {
 		return nil, errorf(codeInternal, "%v", err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sessions[created.Meta.ID] = &openSession{Session: created}
-	return newSessionResult{SessionID: created.Meta.ID}, nil
+	return newSessionResult{
+		SessionID:     created.Meta.ID,
+		ConfigOptions: s.configOptions(cfg, created.Meta.Model, created.Meta.ModelParams, resolved.Alias),
+	}, nil
 }
 
 // loadSession 打开历史会话，并在回复之前把全部历史重放给客户端。
@@ -173,6 +202,10 @@ func (s *Server) loadSession(raw json.RawMessage) (any, *rpcError) {
 	if !sameDir(p.CWD, loaded.Meta.CWD) {
 		return nil, errorf(codeInvalidParams, "会话的工作目录是 %s，不能换成 %s", loaded.Meta.CWD, p.CWD)
 	}
+	cfg, rpcErr := s.loadConfig()
+	if rpcErr != nil {
+		return nil, rpcErr
+	}
 
 	s.mu.Lock()
 	if open := s.sessions[p.SessionID]; open != nil && open.cancel != nil {
@@ -189,7 +222,9 @@ func (s *Server) loadSession(raw json.RawMessage) (any, *rpcError) {
 	for _, update := range replay(loaded, traces) {
 		s.update(p.SessionID, update)
 	}
-	return struct{}{}, nil
+	return loadSessionResult{
+		ConfigOptions: s.configOptions(cfg, loaded.Meta.Model, loaded.Meta.ModelParams, ""),
+	}, nil
 }
 
 // stats 返回一次已结束任务的统计，参数是 sessionId 和 traceId。

@@ -113,7 +113,9 @@ func TestBashBoundsOutputAndHidesKey(t *testing.T) {
 		t.Fatalf("截断错误，长度 %d", len(got.Output))
 	}
 
-	t.Setenv(config.EnvAPIKey, "super-secret")
+	for _, name := range config.KeyEnvNames() {
+		t.Setenv(name, "super-secret-"+name)
+	}
 	if got := exec1(t, t.TempDir(), "bash", map[string]any{"command": "env"}); strings.Contains(got.Output, "super-secret") {
 		t.Fatal("密钥泄漏到子进程环境")
 	}
