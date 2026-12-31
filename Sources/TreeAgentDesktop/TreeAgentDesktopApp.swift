@@ -20,6 +20,12 @@ struct TreeAgentDesktopApp: App {
         .commands {
             // 壳子只有一个窗口，去掉无意义的 New Window 菜单
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .appSettings) {
+                Button("设置…") {
+                    model.openSettings()
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
         }
     }
 }

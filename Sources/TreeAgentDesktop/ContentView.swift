@@ -24,6 +24,9 @@ struct ContentView: View {
         } message: {
             Text(model.errorMessage ?? "")
         }
+        .sheet(isPresented: $model.isSettingsPresented) {
+            SettingsView(model: model)
+        }
     }
 
     @ViewBuilder
@@ -82,6 +85,22 @@ private struct SidebarView: View {
             }
             .listStyle(.sidebar)
             .disabled(model.isRunning)
+
+            Divider()
+
+            HStack(spacing: 8) {
+                Button {
+                    model.openSettings()
+                } label: {
+                    Label("设置", systemImage: "gearshape")
+                        .font(.callout)
+                }
+                .buttonStyle(.borderless)
+                .help("模型别名与 API 密钥")
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
     }
 

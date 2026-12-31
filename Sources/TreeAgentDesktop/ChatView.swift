@@ -71,6 +71,7 @@ private struct ChatHeader: View {
                     .truncationMode(.middle)
             }
             Spacer()
+            modelMenu
             if model.isRunning {
                 ProgressView()
                     .controlSize(.small)
@@ -88,6 +89,45 @@ private struct ChatHeader: View {
         .padding(.vertical, 10)
         .background(.bar)
         Divider()
+    }
+
+    /// 模型下拉：选项来自会话的 ACP configOptions，切换走 session/set_config_option。
+    @ViewBuilder
+    private var modelMenu: some View {
+        if let label = model.currentModelLabel, !model.modelChoices.isEmpty {
+            Menu {
+                ForEach(model.modelChoices, id: \.value.value) { choice in
+                    Button {
+                        model.setModel(choice.value.value)
+                    } label: {
+                        if choice.value.value == model.currentModelValue {
+                            Label(choice.name, systemImage: "checkmark")
+                        } else {
+                            Text(choice.name)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "cpu")
+                    Text(SessionConfigOptions.shortLabel(label))
+                        .lineLimit(1)
+                    if model.isSwitchingModel {
+                        ProgressView()
+                            .controlSize(.mini)
+                    }
+                }
+                .font(.caption)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(Color.secondary.opacity(0.1)))
+                .overlay(Capsule().stroke(Color.secondary.opacity(0.25)))
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .disabled(model.isRunning || model.isSwitchingModel)
+            .help(label)
+        }
     }
 }
 

@@ -47,6 +47,15 @@ public final class AgentModel: ObservableObject {
     @Published public var inputText: String = ""
     @Published public var errorMessage: String?
 
+    /// 当前会话的 ACP configOptions（TreeAgent 只暴露 model 一个下拉）。
+    @Published public private(set) var configOptions: [SessionConfigOption] = []
+    @Published public private(set) var isSwitchingModel = false
+    /// 设置面板：模型别名和 API key 状态（每次都从 TreeAgent 现读，不缓存到本地）。
+    @Published public private(set) var modelSettings: ModelsSnapshot?
+    @Published public private(set) var keySettings: KeysSnapshot?
+    @Published public var settingsError: String?
+    @Published public var isSettingsPresented = false
+
     // MARK: 内部
 
     private static let lastCWDKey = "TreeAgentDesktop.lastCWD"
@@ -73,6 +82,23 @@ public final class AgentModel: ObservableObject {
         !isRunning
             && currentSessionId != nil
             && !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public var modelOption: SessionConfigOption? {
+        SessionConfigOptions.model(in: configOptions)
+    }
+
+    public var modelChoices: [SessionConfigSelectOption] {
+        guard let option = modelOption else { return [] }
+        return SessionConfigOptions.choices(of: option)
+    }
+
+    public var currentModelValue: String? {
+        modelOption.flatMap { SessionConfigOptions.currentValue(of: $0) }
+    }
+
+    public var currentModelLabel: String? {
+        modelOption.flatMap { SessionConfigOptions.currentLabel(of: $0) }
     }
 
     public var preferredDirectoryPath: String {
@@ -195,6 +221,8 @@ public final class AgentModel: ObservableObject {
             currentSessionId = response.sessionId.value
             currentCWD = cwd
             items = []
+            configOptions = response.configOptions ?? []
+            isSwitchingModel = false
             statusText = nil
             statsState = [:]
             pendingPermission = nil
@@ -213,16 +241,20 @@ public final class AgentModel: ObservableObject {
         currentSessionId = info.sessionId.value
         currentCWD = info.cwd
         items = []
+        configOptions = []
+        isSwitchingModel = false
         statusText = nil
         statsState = [:]
         pendingPermission = nil
 
         do {
-            _ = try await client.loadSession(
+            let response = try await client.loadSession(
                 sessionId: info.sessionId,
                 cwd: info.cwd,
                 mcpServers: []
             )
+            guard currentSessionId == info.sessionId.value else { return }
+            configOptions = response.configOptions ?? []
             scrollTick += 1
         } catch {
             errorMessage = "打开会话失败：\(Self.describe(error))"
@@ -272,6 +304,136 @@ public final class AgentModel: ObservableObject {
         Task {
             try? await client.cancelSession(sessionId: SessionId(sessionId))
         }
+    }
+
+    // MARK: 模型切换
+
+    /// 切换当前会话的模型（`session/set_config_option`，configId=model）。
+    /// 立即写入会话库，下一轮任务生效；执行中不允许切换。
+    public func setModel(_ value: String) {
+        guard phase == .ready,
+              let sessionId = currentSessionId,
+              !isRunning,
+              !isSwitchingModel else { return }
+        guard value != currentModelValue else { return }
+        isSwitchingModel = true
+
+        let client = self.client
+        Task { [weak self] in
+            do {
+                let response = try await client.setConfigOption(
+                    sessionId: SessionId(sessionId),
+                    configId: SessionConfigId(SessionConfigOptions.modelID),
+                    value: SessionConfigValueId(value)
+                )
+                guard let self else { return }
+                self.isSwitchingModel = false
+                guard self.currentSessionId == sessionId else { return }
+                self.configOptions = response.configOptions
+            } catch {
+                guard let self else { return }
+                self.isSwitchingModel = false
+                guard self.currentSessionId == sessionId else { return }
+                self.errorMessage = "切换模型失败：\(Self.describe(error))"
+            }
+        }
+    }
+
+    // MARK: 设置（模型别名 / API key）
+
+    public func openSettings() {
+        settingsError = nil
+        isSettingsPresented = true
+    }
+
+    /// 拉取模型别名和 key 状态。每次打开设置面板 / 打开后重读配置都用它。
+    public func refreshSettings() async {
+        guard phase == .ready else { return }
+        do {
+            let models = try await sendExtension("_treeagent/models/list", params: EmptyParams(), as: ModelsSnapshot.self)
+            let keys = try await sendExtension("_treeagent/keys/list", params: EmptyParams(), as: KeysSnapshot.self)
+            modelSettings = models
+            keySettings = keys
+            settingsError = nil
+        } catch {
+            settingsError = "读取设置失败：\(Self.describe(error))"
+        }
+    }
+
+    /// 新增或覆盖一个模型别名。thinking / effort 传空串表示不设置。
+    @discardableResult
+    public func saveModelAlias(
+        alias: String,
+        provider: String,
+        model: String,
+        thinking: String = "",
+        effort: String = ""
+    ) async -> Bool {
+        let params = ModelSetParams(
+            alias: alias.trimmingCharacters(in: .whitespacesAndNewlines),
+            provider: provider.trimmingCharacters(in: .whitespacesAndNewlines),
+            model: model.trimmingCharacters(in: .whitespacesAndNewlines),
+            thinking: thinking,
+            effort: effort
+        )
+        return await applyModelChange("_treeagent/models/set", params: params)
+    }
+
+    @discardableResult
+    public func deleteModelAlias(_ alias: String) async -> Bool {
+        await applyModelChange("_treeagent/models/delete", params: AliasParams(alias: alias))
+    }
+
+    @discardableResult
+    public func setDefaultModelAlias(_ alias: String) async -> Bool {
+        await applyModelChange("_treeagent/models/set_default", params: AliasParams(alias: alias))
+    }
+
+    /// 保存或删除（key 为空）某个 provider 的 API key。返回里只有来源，不回显明文。
+    @discardableResult
+    public func saveKey(provider: String, key: String) async -> Bool {
+        do {
+            let snapshot = try await sendExtension(
+                "_treeagent/keys/set",
+                params: KeySetParams(provider: provider, key: key.trimmingCharacters(in: .whitespacesAndNewlines)),
+                as: KeysSnapshot.self
+            )
+            keySettings = snapshot
+            settingsError = nil
+            return true
+        } catch {
+            settingsError = Self.describe(error)
+            return false
+        }
+    }
+
+    private func applyModelChange<P: Encodable>(_ method: String, params: P) async -> Bool {
+        do {
+            let snapshot = try await sendExtension(method, params: params, as: ModelsSnapshot.self)
+            modelSettings = snapshot
+            settingsError = nil
+            return true
+        } catch {
+            settingsError = Self.describe(error)
+            return false
+        }
+    }
+
+    /// 调 TreeAgent 的 `_treeagent/*` 扩展方法，把 result 解码成指定类型。
+    private func sendExtension<P: Encodable, R: Decodable>(
+        _ method: String,
+        params: P,
+        as type: R.Type
+    ) async throws -> R {
+        let response = try await client.sendRequest(method: method, params: params, timeout: 10)
+        if let error = response.error {
+            throw ExtensionError(message: error.message)
+        }
+        guard let result = response.result, !(result.value is NSNull) else {
+            throw ExtensionError(message: "TreeAgent 没有返回结果")
+        }
+        let data = try JSONEncoder().encode(result)
+        return try JSONDecoder().decode(type, from: data)
     }
 
     // MARK: 单轮统计
@@ -342,6 +504,11 @@ public final class AgentModel: ObservableObject {
             return
         }
         guard update.sessionId.value == currentSessionId else { return }
+        // 别名表变了（models/* 扩展方法触发）时 TreeAgent 会推 config_option_update，刷新下拉。
+        if case .configOptionUpdate(let options) = update.update {
+            configOptions = options
+            return
+        }
         ChatReducer.apply(update.update, traceId: update.traceId, to: &items)
         scrollTick += 1
     }
@@ -359,4 +526,11 @@ public final class AgentModel: ObservableObject {
         }
         return error.localizedDescription
     }
+}
+
+/// `_treeagent/*` 扩展方法返回的 JSON-RPC error，或 result 为空时的错误。
+private struct ExtensionError: LocalizedError {
+    let message: String
+
+    var errorDescription: String? { message }
 }

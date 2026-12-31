@@ -30,6 +30,18 @@ runTest("SessionStatsDecoding") {
 runTest("StatsText") {
     testStatsText()
 }
+runTest("SessionConfigOptions") {
+    try testSessionConfigOptions()
+}
+runTest("ConfigOptionUpdateDecoding") {
+    try testConfigOptionUpdateDecoding()
+}
+runTest("ModelSettingsDecoding") {
+    try testModelSettingsDecoding()
+}
+runTest("ExtensionParamsEncoding") {
+    try testExtensionParamsEncoding()
+}
 
 if Check.failures.isEmpty {
     print("全部通过：\(Check.checks) 个断言")

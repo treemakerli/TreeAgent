@@ -67,6 +67,67 @@ func runSmoke() async -> Int32 {
     }
     print("new session: \(sessionID)")
 
+    // 0. 模型 configOptions、设置扩展方法、模型切换
+    print("model options: \(model.modelChoices.map(\.value.value)) current=\(model.currentModelValue ?? "nil") label=\(model.currentModelLabel ?? "nil")")
+    guard !model.modelChoices.isEmpty, let initialModel = model.currentModelValue else {
+        print("SMOKE FAIL: session/new 没有返回模型 configOptions")
+        model.shutdown()
+        return 1
+    }
+    let restoreModel = model.modelChoices.first(where: { $0.value.value == initialModel })?.value.value
+
+    await model.refreshSettings()
+    if let error = model.settingsError {
+        print("SMOKE FAIL: 读取设置失败 \(error)")
+        model.shutdown()
+        return 1
+    }
+    guard let models = model.modelSettings, let keys = model.keySettings else {
+        print("SMOKE FAIL: models/keys 扩展方法没有返回结果")
+        model.shutdown()
+        return 1
+    }
+    let keySummary = keys.keys.map { "\($0.provider)=\($0.source.isEmpty ? "未设置" : $0.source)" }.joined(separator: " ")
+    print("settings: default=\(models.defaultModel) aliases=\(models.models.map(\.alias)) keys=[\(keySummary)]")
+    if models.models.isEmpty || !models.models.contains(where: { $0.alias == models.defaultModel }) {
+        print("SMOKE FAIL: models/list 内容不合法")
+        model.shutdown()
+        return 1
+    }
+    if keys.keys.isEmpty || keys.keys.contains(where: { $0.env.isEmpty }) {
+        print("SMOKE FAIL: keys/list 内容不合法")
+        model.shutdown()
+        return 1
+    }
+    if let restoreModel,
+       let other = model.modelChoices.first(where: { $0.value.value != initialModel }) {
+        model.setModel(other.value.value)
+        let deadline = Date().addingTimeInterval(5)
+        while model.currentModelValue != other.value.value && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard model.currentModelValue == other.value.value else {
+            print("SMOKE FAIL: 切换模型失败 error=\(model.errorMessage ?? "nil")")
+            model.shutdown()
+            return 1
+        }
+        print("switched model: \(initialModel) -> \(model.currentModelValue ?? "?") label=\(model.currentModelLabel ?? "?")")
+
+        model.setModel(restoreModel)
+        let restoreDeadline = Date().addingTimeInterval(5)
+        while model.currentModelValue != restoreModel && Date() < restoreDeadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard model.currentModelValue == restoreModel else {
+            print("SMOKE FAIL: 切回模型失败 error=\(model.errorMessage ?? "nil")")
+            model.shutdown()
+            return 1
+        }
+        print("restored model: \(model.currentModelLabel ?? "?")")
+    } else {
+        print("跳过模型切换：只有一个模型别名")
+    }
+
     // 1. 重放一段历史会话，验证 session/update 的解码和渲染
     var target: SessionInfo?
     if let requested = env["TREEAGENT_SMOKE_SESSION"], !requested.isEmpty {
@@ -77,7 +138,13 @@ func runSmoke() async -> Int32 {
             return 1
         }
     } else {
-        target = model.sessions.first(where: { $0.sessionId.value != sessionID && !($0.title ?? "").isEmpty })
+        // 跳过 cwd 已被删掉的历史会话（比如早期冒烟在 /tmp 下建的），否则 session/load 会报工作目录不存在。
+        target = model.sessions.first(where: { session in
+            guard session.sessionId.value != sessionID, !(session.title ?? "").isEmpty else { return false }
+            var isDirectory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: session.cwd, isDirectory: &isDirectory)
+                && isDirectory.boolValue
+        })
     }
 
     if let existing = target {

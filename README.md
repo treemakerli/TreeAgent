@@ -16,6 +16,10 @@ TreeAgent 的 macOS 图形壳子（SwiftUI + [swift-acp](https://github.com/wied
 - 中断执行中任务；结束时显示原因和 `_meta.treeagent` 统计（步数、工具次数、tokens）
 - 每轮对话右下方有「本轮统计」按钮：点击才调 `session/stats`，展开该轮的概览、耗时拆分、
   每次模型请求（rounds）、工具聚合（tools）和时间线（spans）；历史重放轮次同样可用
+- 对话页顶部的模型下拉：展示当前会话的模型别名与 provider/model（来自 ACP `configOptions`），
+  点击切换（`session/set_config_option`），执行中禁用；模型从下一轮任务开始生效
+- 设置面板（侧边栏「设置」或 ⌘,）：模型别名管理（新增/编辑/删除/设为默认，可配 thinking / effort）
+  与 API 密钥管理（只显示来源，不回显明文）；改动直接写 `~/.treeagent/config.json`，与命令行共用
 
 ## 目录结构
 
@@ -27,9 +31,11 @@ Sources/TreeAgentDesktopCore/   状态机与纯逻辑（可测试，不依赖 Sw
   ChatModels.swift              session/update → ChatItem 的归并逻辑、按轮切分
   PromptSummary.swift           prompt 回复 _meta 的一行摘要文案
   SessionStats.swift            traceId 提取、session/stats 模型与展示文案
+  ModelConfig.swift             configOptions 解析、模型别名与 key 状态模型、_treeagent/* 参数
   LineDiff.swift                行级 diff（给 diff 着色）
 Sources/TreeAgentDesktop/       SwiftUI 界面
   RoundStatsView.swift          「本轮统计」按钮与统计卡片
+  SettingsView.swift            设置面板（模型别名 + API 密钥）
 Tests/TreeAgentDesktopCoreTests 核心逻辑测试（不依赖 XCTest / Swift Testing）
 Tests/Smoke/main.swift          对着真实 treeagent 进程的冒烟脚本
 scripts/build-treeagent.sh      按 TreeAgent.version 构建 treeagent（发布期 / CI 用）
@@ -97,6 +103,8 @@ CI（`.github/workflows/release.yml`）：
 - 每轮的 `traceId`：历史重放时来自每条 `session/update` 里 `update._meta.treeagent.traceId`（swift-acp 的 `SessionUpdate` 会丢掉 update 内的 `_meta`，壳子用 `ReplayedUpdate` 自己解出来并记到该轮 user 消息上）；实时任务时 update 不带，等 `session/prompt` 回复后从回复的 `_meta.treeagent.traceId` 回填到当前轮。旧版 TreeAgent 写的会话没有 traceId，不显示「本轮统计」按钮。
 - 「本轮统计」点击时才发 `session/stats`（参数 `sessionId` + `traceId`），按 traceId 缓存结果，再点一次收起；失败时在按钮下方显示错误，再点会重试。
 - 壳子声明不支持文件系统和终端委托能力（`fs=false, terminal=false`），TreeAgent 自带工具，不会回调这两类请求。
+- 模型配置项：`session/new` 与 `session/load` 返回 `configOptions`（目前只有 `id=model` 的 select，选项是模型别名，当前值是别名或 `provider/model` 快照）。切换调 `session/set_config_option`；TreeAgent 在别名表变化时给已打开会话推 `config_option_update`，壳子收到后直接替换下拉选项。
+- 设置面板走 TreeAgent 的扩展方法：`_treeagent/models/list|set|delete|set_default` 和 `_treeagent/keys/list|set`；返回值只带别名参数和密钥来源（`env` / `config` / 空），不含密钥明文。provider 是 TreeAgent 内置的，壳子不提供增删。
 - 详细协议说明见 TreeAgent 仓库 `docs/protocol.md`。
 
 ## 已知限制 / 后续
@@ -106,4 +114,4 @@ CI（`.github/workflows/release.yml`）：
 - agent 进程异常退出后不会自动重启，需要重开 App。
 - swift-acp 在 `launch` 时会同步执行用户的 login shell 加载环境变量；如果 shell 配置很慢或异常，启动可能被拖住（上游行为）。
 - 未做签名 / 公证流程，CI 产物仅 arm64 或 x86_64 单架构。
-- `TreeAgent.version` 固定在 TreeAgent main 的 commit 上（当前依赖 `session/stats` 与重放 update 带 traceId）；升级时改 ref 后重新打包。
+- `TreeAgent.version` 固定在 TreeAgent main 的 commit 上（当前依赖 `session/stats`、重放 update 带 traceId、`configOptions` / `session/set_config_option` 和 `_treeagent/*` 扩展方法）；升级时改 ref 后重新打包。
