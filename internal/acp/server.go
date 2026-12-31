@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -248,11 +249,7 @@ func (s *Server) prompt(ctx context.Context, id, raw json.RawMessage) *rpcError 
 		}
 		s.conn.reply(id, promptResult{
 			StopReason: string(out.Stop),
-			Meta: promptMeta{Stats: turnStats{
-				Steps: out.Steps, ToolCalls: out.ToolCalls, Tokens: out.Tokens,
-				PromptTokens: out.PromptTokens, CompletionTokens: out.CompletionTokens,
-				CacheHitTokens: out.CacheHitTokens, CacheMissTokens: out.CacheMissTokens,
-			}},
+			Meta:       promptMeta{Stats: turnStatsOf(out)},
 		}, nil)
 	})
 	return nil
@@ -304,6 +301,25 @@ func (s *Server) hooks(sessionID, cwd string) agent.Hooks {
 			t.SessionUpdate = "tool_call_update"
 			s.update(sessionID, t)
 		},
+	}
+}
+
+// turnStatsOf 把 agent 的结果转成 _meta.treeagent 的统计字段。
+func turnStatsOf(out agent.Outcome) turnStats {
+	return turnStats{
+		Steps: out.Steps, ToolCalls: out.ToolCalls, Tokens: out.Tokens,
+		PromptTokens: out.PromptTokens, CompletionTokens: out.CompletionTokens,
+		CacheHitTokens: out.CacheHitTokens, CacheMissTokens: out.CacheMissTokens,
+		ReasoningTokens: out.ReasoningTokens,
+		Credit:          out.Credit,
+		TTFTMs:          out.AvgTTFT().Milliseconds(),
+		Throughput:      math.Round(out.Throughput()*10) / 10,
+		WallMs:          out.Timing.Wall.Milliseconds(),
+		ContextBuildMs:  out.Timing.ContextBuild.Milliseconds(),
+		LLMMs:           out.Timing.LLM.Milliseconds(),
+		ToolMs:          out.Timing.Tool.Milliseconds(),
+		ApprovalMs:      out.Timing.Approval.Milliseconds(),
+		OverheadMs:      out.Overhead().Milliseconds(),
 	}
 }
 

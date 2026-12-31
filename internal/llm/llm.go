@@ -4,6 +4,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"time"
 )
 
 type Message struct {
@@ -47,14 +48,21 @@ type Usage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	TotalTokens      int `json:"total_tokens"`
-	// 以下字段各家接口命名不同，可能缺失。读取请用 CachedPromptTokens 和 UncachedPromptTokens。
-	PromptCacheHitTokens  int                  `json:"prompt_cache_hit_tokens"`  // DeepSeek
-	PromptCacheMissTokens int                  `json:"prompt_cache_miss_tokens"` // DeepSeek
-	PromptTokensDetails   *PromptTokensDetails `json:"prompt_tokens_details"`    // OpenAI 等
+	// 以下字段各家接口命名不同，可能缺失。读取请用 CachedPromptTokens、UncachedPromptTokens、ReasoningTokens。
+	PromptCacheHitTokens     int                      `json:"prompt_cache_hit_tokens"`  // DeepSeek
+	PromptCacheMissTokens    int                      `json:"prompt_cache_miss_tokens"` // DeepSeek
+	PromptTokensDetails      *PromptTokensDetails     `json:"prompt_tokens_details"`    // OpenAI 等
+	CompletionTokensDetails  *CompletionTokensDetails `json:"completion_tokens_details"`
+	CompletionThinkingTokens int                      `json:"completion_thinking_tokens"`
+	Credit                   float64                  `json:"credit"`
 }
 
 type PromptTokensDetails struct {
 	CachedTokens int `json:"cached_tokens"`
+}
+
+type CompletionTokensDetails struct {
+	ReasoningTokens int `json:"reasoning_tokens"`
 }
 
 // CachedPromptTokens 返回输入 token 中命中缓存的部分。
@@ -82,10 +90,24 @@ func (u Usage) UncachedPromptTokens() int {
 	return 0
 }
 
+// ReasoningTokens 返回输出 token 中属于推理的部分，已经包含在 CompletionTokens 里。
+// 优先用 OpenAI 标准的 completion_tokens_details.reasoning_tokens，其次是接口给的 completion_thinking_tokens。
+func (u Usage) ReasoningTokens() int {
+	if u.CompletionTokensDetails != nil && u.CompletionTokensDetails.ReasoningTokens > 0 {
+		return u.CompletionTokensDetails.ReasoningTokens
+	}
+	if u.CompletionThinkingTokens > 0 {
+		return u.CompletionThinkingTokens
+	}
+	return 0
+}
+
 type Response struct {
 	Message      Message
 	FinishReason string
 	Usage        Usage
+	// TTFT 是从发起请求到收到第一个非空增量（文本、推理或工具调用）的耗时，0 表示流里没有增量。
+	TTFT time.Duration
 }
 
 // Client 是 agent 对模型的唯一依赖，测试里用假实现替换。

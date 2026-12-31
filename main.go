@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -193,6 +194,9 @@ func (a *app) handle(prompt string) error {
 	out, err := a.agent.Run(ctx, a.session, prompt)
 	a.endLine()
 	fmt.Fprintln(os.Stderr, formatSummary(out))
+	if out.Timing.Wall > 0 {
+		fmt.Fprintln(os.Stderr, formatTiming(out))
+	}
 	if err != nil {
 		return err
 	}
@@ -216,9 +220,31 @@ func formatSummary(out agent.Outcome) string {
 		if cache := out.CacheHitTokens + out.CacheMissTokens; cache > 0 {
 			usage += fmt.Sprintf("，缓存命中 %d · %d%%", out.CacheHitTokens, (out.CacheHitTokens*100+cache/2)/cache)
 		}
+		if out.ReasoningTokens > 0 {
+			usage += fmt.Sprintf("，推理 %d", out.ReasoningTokens)
+		}
+		if out.Credit > 0 {
+			usage += "，credit " + strconv.FormatFloat(out.Credit, 'f', -1, 64)
+		}
 		usage += "）"
 	}
 	return fmt.Sprintf("[%d 步 | %d 次工具调用 | %s]", out.Steps, out.ToolCalls, usage)
+}
+
+// formatTiming 生成任务结束时打印在 stderr 上的耗时分布行。
+func formatTiming(out agent.Outcome) string {
+	return fmt.Sprintf("[耗时 %s | 上下文 %s | 模型 %s | 工具 %s | 确认 %s | 其他 %s | 首包均值 %s | 吞吐 %.1f tok/s]",
+		formatSeconds(out.Timing.Wall), formatSeconds(out.Timing.ContextBuild), formatSeconds(out.Timing.LLM),
+		formatSeconds(out.Timing.Tool), formatSeconds(out.Timing.Approval), formatSeconds(out.Overhead()),
+		formatSeconds(out.AvgTTFT()), out.Throughput())
+}
+
+// formatSeconds 对 100ms 以内的耗时用毫秒显示，避免小耗时被四舍五入成 0.00s。
+func formatSeconds(d time.Duration) string {
+	if d < 100*time.Millisecond {
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	}
+	return fmt.Sprintf("%.2fs", d.Seconds())
 }
 
 func (a *app) printText(s string) {

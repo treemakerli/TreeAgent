@@ -43,14 +43,61 @@ type Outcome struct {
 	// 以下按步累加。Tokens 是输入加输出的总和，与接口返回的 total_tokens 一致。
 	PromptTokens     int
 	CompletionTokens int
-	CacheHitTokens   int        // 输入中命中缓存的部分
-	CacheMissTokens  int        // 输入中未命中缓存的部分
-	Stop             StopReason // Run 返回 error 时为空
+	CacheHitTokens   int           // 输入中命中缓存的部分
+	CacheMissTokens  int           // 输入中未命中缓存的部分
+	ReasoningTokens  int           // 输出中属于推理的部分，已包含在 CompletionTokens 里
+	Credit           float64       // 接口返回的 credit 之和
+	TTFT             time.Duration // 各步首包耗时之和，均值见 AvgTTFT
+	Timing           Timing        // 一次任务的耗时分布
+	Stop             StopReason    // Run 返回 error 时为空
+}
+
+// Timing 是一次任务的耗时分布。没有归类的部分 = Wall - ContextBuild - LLM - Tool - Approval。
+type Timing struct {
+	Wall         time.Duration
+	ContextBuild time.Duration // 加锁重读历史、拼 system/历史/tools
+	LLM          time.Duration // 所有模型请求耗时之和，失败的请求也计入
+	Tool         time.Duration // 工具实际执行耗时之和，不含等待确认
+	Approval     time.Duration // 等待用户确认的耗时之和
+}
+
+// Overhead 返回没有归入已知阶段的耗时，异常时按 0 计。
+func (o Outcome) Overhead() time.Duration {
+	if d := o.Timing.Wall - o.Timing.ContextBuild - o.Timing.LLM - o.Timing.Tool - o.Timing.Approval; d > 0 {
+		return d
+	}
+	return 0
+}
+
+// AvgTTFT 返回每步平均首包耗时。
+func (o Outcome) AvgTTFT() time.Duration {
+	if o.Steps == 0 {
+		return 0
+	}
+	return o.TTFT / time.Duration(o.Steps)
+}
+
+// DecodeTime 返回去掉首包后的生成耗时合计，用于计算吞吐。
+func (o Outcome) DecodeTime() time.Duration {
+	if d := o.Timing.LLM - o.TTFT; d > 0 {
+		return d
+	}
+	return 0
+}
+
+// Throughput 返回平均输出速度（token/秒），没有生成耗时或没有输出时为 0。
+func (o Outcome) Throughput() float64 {
+	decode := o.DecodeTime()
+	if decode <= 0 || o.CompletionTokens <= 0 {
+		return 0
+	}
+	return float64(o.CompletionTokens) / decode.Seconds()
 }
 
 // Run 执行一个任务。用户中断是正常结果，不是 error；error 只表示出了故障。
-func (a *Agent) Run(ctx context.Context, s *session.Session, prompt string) (Outcome, error) {
-	var out Outcome
+func (a *Agent) Run(ctx context.Context, s *session.Session, prompt string) (out Outcome, err error) {
+	runStarted := time.Now()
+	ctxStarted := runStarted
 	unlock, err := s.Lock()
 	if err != nil {
 		return out, err
@@ -63,16 +110,41 @@ func (a *Agent) Run(ctx context.Context, s *session.Session, prompt string) (Out
 	if err := s.Append(llm.Message{Role: "user", Content: prompt}); err != nil {
 		return out, err
 	}
+	out.Timing.ContextBuild += time.Since(ctxStarted)
+
+	runID, err := s.StartRun()
+	if err != nil {
+		return out, err
+	}
+	defer func() {
+		out.Timing.Wall = time.Since(runStarted)
+		stop := string(out.Stop)
+		if err != nil {
+			stop = "error"
+		}
+		finishErr := s.FinishRun(runID, session.RunResult{
+			StopReason: stop, Wall: out.Timing.Wall, ContextBuild: out.Timing.ContextBuild,
+			LLM: out.Timing.LLM, Tool: out.Timing.Tool, Approval: out.Timing.Approval,
+		})
+		if err == nil && finishErr != nil {
+			err = finishErr
+		}
+	}()
 
 	for out.Steps < a.MaxSteps {
 		out.Steps++
 
 		// 1. 每轮都发送 system prompt 和全部历史，模型本身没有记忆。
+		ctxStarted := time.Now()
 		messages := append([]llm.Message{{Role: "system", Content: s.Meta.SystemPrompt}}, s.Messages...)
+		specs := tools.Specs()
+		out.Timing.ContextBuild += time.Since(ctxStarted)
 		started := time.Now()
 		resp, err := a.Client.Chat(ctx, llm.Request{
-			Model: s.Meta.Model, Messages: messages, Tools: tools.Specs(),
+			Model: s.Meta.Model, Messages: messages, Tools: specs,
 		}, a.Hooks.OnText)
+		latency := time.Since(started)
+		out.Timing.LLM += latency
 		if err != nil && ctx.Err() != nil {
 			out.Stop = Cancelled
 			return out, nil
@@ -80,18 +152,20 @@ func (a *Agent) Run(ctx context.Context, s *session.Session, prompt string) (Out
 		if err != nil {
 			return out, err
 		}
-		latency := time.Since(started)
 		out.Tokens += resp.Usage.TotalTokens
 		out.PromptTokens += resp.Usage.PromptTokens
 		out.CompletionTokens += resp.Usage.CompletionTokens
 		out.CacheHitTokens += resp.Usage.CachedPromptTokens()
 		out.CacheMissTokens += resp.Usage.UncachedPromptTokens()
+		out.ReasoningTokens += resp.Usage.ReasoningTokens()
+		out.Credit += resp.Usage.Credit
+		out.TTFT += resp.TTFT
 
 		// 2. 先保存模型消息，再执行工具。
 		calls := resp.Message.ToolCalls
 		badArgs := sanitizeArgs(calls)
 		if err := s.AppendReply(resp.Message, session.Turn{
-			FinishReason: resp.FinishReason, Usage: resp.Usage, Latency: latency,
+			RunID: runID, FinishReason: resp.FinishReason, Usage: resp.Usage, Latency: latency, TTFT: resp.TTFT,
 		}); err != nil {
 			return out, err
 		}
@@ -108,13 +182,15 @@ func (a *Agent) Run(ctx context.Context, s *session.Session, prompt string) (Out
 		// 4. 按顺序执行，每个调用都必须有一条对应的 tool 消息。
 		for i, call := range calls {
 			out.ToolCalls++
-			result, elapsed := a.runTool(ctx, s.Meta.CWD, call, badArgs[i])
+			result, elapsed, approval := a.runTool(ctx, s.Meta.CWD, call, badArgs[i])
+			out.Timing.Tool += elapsed
+			out.Timing.Approval += approval
 			content := result.Output
 			if result.IsError {
 				content = "ERROR: " + content
 			}
 			if err := s.AppendToolResult(session.ToolRun{
-				Call: call, Output: content, IsError: result.IsError, Duration: elapsed,
+				RunID: runID, Call: call, Output: content, IsError: result.IsError, Duration: elapsed,
 			}); err != nil {
 				return out, err
 			}
@@ -128,21 +204,21 @@ func (a *Agent) Run(ctx context.Context, s *session.Session, prompt string) (Out
 	return out, nil
 }
 
-// runTool 返回结果和执行耗时，没有执行时耗时为 0。
-func (a *Agent) runTool(ctx context.Context, cwd string, call llm.ToolCall, badArgs string) (tools.Result, time.Duration) {
+// runTool 返回结果、实际执行耗时和等待确认耗时，没有执行的阶段耗时为 0。
+func (a *Agent) runTool(ctx context.Context, cwd string, call llm.ToolCall, badArgs string) (tools.Result, time.Duration, time.Duration) {
 	if ctx.Err() != nil {
-		return tools.Result{Output: "interrupted by user before running", IsError: true}, 0
+		return tools.Result{Output: "interrupted by user before running", IsError: true}, 0, 0
 	}
 	if a.Hooks.OnToolCall != nil {
 		a.Hooks.OnToolCall(call)
 	}
 	fn := call.Function
 	var result tools.Result
-	var elapsed time.Duration
+	var elapsed, approval time.Duration
 	switch {
 	case badArgs != "":
 		result = tools.Result{Output: "arguments were not valid JSON: " + badArgs, IsError: true}
-	case tools.NeedsApproval(fn.Name) && (a.Hooks.Approve == nil || !a.Hooks.Approve(ctx, call)):
+	case tools.NeedsApproval(fn.Name) && !a.approve(ctx, call, &approval):
 		result = tools.Result{Output: "user declined to run this tool", IsError: true}
 	default:
 		started := time.Now() // 不计入等待确认的时间
@@ -152,7 +228,18 @@ func (a *Agent) runTool(ctx context.Context, cwd string, call llm.ToolCall, badA
 	if a.Hooks.OnToolResult != nil {
 		a.Hooks.OnToolResult(call, result, elapsed)
 	}
-	return result, elapsed
+	return result, elapsed, approval
+}
+
+// approve 调用确认回调并记录等待时间。回调为 nil 时按拒绝处理。
+func (a *Agent) approve(ctx context.Context, call llm.ToolCall, waited *time.Duration) bool {
+	if a.Hooks.Approve == nil {
+		return false
+	}
+	started := time.Now()
+	ok := a.Hooks.Approve(ctx, call)
+	*waited = time.Since(started)
+	return ok
 }
 
 // sanitizeArgs 把不合法的参数换成 {}，返回每个调用的原始坏参数。

@@ -54,10 +54,11 @@ func (c *OpenAI) Chat(ctx context.Context, req Request, onText func(string)) (Re
 	wait := c.backoff
 	for attempt := 1; ; attempt++ {
 		idle.Reset(c.idleTimeout)
+		started := time.Now() // 首包耗时从最后一次尝试发出请求时算起
 		resp, retry, err := c.open(ctx, body)
 		if err == nil {
 			defer resp.Body.Close()
-			out, err := readStream(resp.Body, onText, func() { idle.Reset(c.idleTimeout) })
+			out, err := readStream(resp.Body, onText, started, func() { idle.Reset(c.idleTimeout) })
 			if err != nil && ctx.Err() != nil {
 				err = context.Cause(ctx)
 			}
@@ -103,8 +104,9 @@ func (c *OpenAI) open(ctx context.Context, body []byte) (resp *http.Response, re
 type streamChunk struct {
 	Choices []struct {
 		Delta struct {
-			Content   string `json:"content"`
-			ToolCalls []struct {
+			Content          string `json:"content"`
+			ReasoningContent string `json:"reasoning_content"` // 只用来判断首包，不累计
+			ToolCalls        []struct {
 				Index    int          `json:"index"`
 				ID       string       `json:"id"`
 				Function FunctionCall `json:"function"`
@@ -118,10 +120,12 @@ type streamChunk struct {
 }
 
 // readStream 解析 SSE，把文本和按 index 分片的工具调用拼成一条完整消息。
-func readStream(r io.Reader, onText func(string), onData func()) (Response, error) {
+// started 是本次请求发出的时间，用来计算首包耗时。
+func readStream(r io.Reader, onText func(string), started time.Time, onData func()) (Response, error) {
 	out := Response{Message: Message{Role: "assistant"}}
 	var text strings.Builder
 	done := false
+	firstToken := false
 
 	// 用 Reader 而不是 Scanner：单行数据可能超过 Scanner 的默认上限。
 	reader := bufio.NewReader(r)
@@ -133,8 +137,13 @@ func readStream(r io.Reader, onText func(string), onData func()) (Response, erro
 			if payload == "[DONE]" {
 				done = true
 			} else if payload != "" {
-				if err := applyChunk(payload, &out, &text, onText); err != nil {
+				hasDelta, err := applyChunk(payload, &out, &text, onText)
+				if err != nil {
 					return Response{}, err
+				}
+				if hasDelta && !firstToken {
+					firstToken = true
+					out.TTFT = time.Since(started)
 				}
 			}
 		}
@@ -154,28 +163,31 @@ func readStream(r io.Reader, onText func(string), onData func()) (Response, erro
 	return out, nil
 }
 
-func applyChunk(payload string, out *Response, text *strings.Builder, onText func(string)) error {
+// applyChunk 处理一个流事件，返回其中是否带有非空增量。
+func applyChunk(payload string, out *Response, text *strings.Builder, onText func(string)) (bool, error) {
 	var chunk streamChunk
 	if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
-		return fmt.Errorf("无法解析模型流: %w", err)
+		return false, fmt.Errorf("无法解析模型流: %w", err)
 	}
 	if len(chunk.Error) > 0 && string(chunk.Error) != "null" {
-		return fmt.Errorf("模型流返回错误: %s", chunk.Error)
+		return false, fmt.Errorf("模型流返回错误: %s", chunk.Error)
 	}
 	if len(chunk.Choices) == 0 && chunk.Msg != "" {
-		return fmt.Errorf("模型流返回错误: %s", chunk.Msg)
+		return false, fmt.Errorf("模型流返回错误: %s", chunk.Msg)
 	}
 	if chunk.Usage != nil {
 		out.Usage = *chunk.Usage
 	}
 	if len(chunk.Choices) == 0 {
-		return nil
+		return false, nil
 	}
 
 	choice := chunk.Choices[0]
 	if choice.FinishReason != "" {
 		out.FinishReason = choice.FinishReason
 	}
+	// 推理内容往往比正文先到，也算首包。
+	hasDelta := choice.Delta.Content != "" || choice.Delta.ReasoningContent != "" || len(choice.Delta.ToolCalls) > 0
 	if s := choice.Delta.Content; s != "" {
 		text.WriteString(s)
 		if onText != nil {
@@ -184,7 +196,7 @@ func applyChunk(payload string, out *Response, text *strings.Builder, onText fun
 	}
 	for _, part := range choice.Delta.ToolCalls {
 		if part.Index < 0 || part.Index >= maxToolCalls {
-			return fmt.Errorf("工具调用 index 越界: %d", part.Index)
+			return false, fmt.Errorf("工具调用 index 越界: %d", part.Index)
 		}
 		for len(out.Message.ToolCalls) <= part.Index {
 			out.Message.ToolCalls = append(out.Message.ToolCalls, ToolCall{Type: "function"})
@@ -196,5 +208,5 @@ func applyChunk(payload string, out *Response, text *strings.Builder, onText fun
 		call.Function.Name += part.Function.Name
 		call.Function.Arguments += part.Function.Arguments
 	}
-	return nil
+	return hasDelta, nil
 }
