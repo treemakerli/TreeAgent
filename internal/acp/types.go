@@ -1,6 +1,9 @@
 package acp
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+)
 
 // 以下类型只包含 TreeAgent 用到的字段，完整定义见
 // https://github.com/agentclientprotocol/agent-client-protocol/blob/main/schema/v1/schema.json
@@ -63,14 +66,36 @@ type sessionConfigSelectOption struct {
 	Name  string `json:"name"`
 }
 
-// setConfigOptionParams 是 session/set_config_option 的参数。value 是 select 值，type 可省略。
+// setConfigOptionParams 是 session/set_config_option 的参数。
+// 按 ACP schema，value 是字符串（select 值）；也兼容 {"type":"select","value":"..."} 对象写法。
 type setConfigOptionParams struct {
-	SessionID string `json:"sessionId"`
-	ConfigID  string `json:"configId"`
-	Value     struct {
+	SessionID string            `json:"sessionId"`
+	ConfigID  string            `json:"configId"`
+	Type      string            `json:"type,omitempty"` // 不稳定 schema 的顶层 type，目前只支持 select
+	Value     configOptionValue `json:"value"`
+}
+
+// configOptionValue 解出配置项的值和类型，接受字符串或 {type, value} 两种写法。
+type configOptionValue struct {
+	Type  string
+	Value string
+}
+
+func (v *configOptionValue) UnmarshalJSON(data []byte) error {
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		v.Type, v.Value = "", s
+		return nil
+	}
+	var obj struct {
 		Type  string `json:"type"`
 		Value string `json:"value"`
-	} `json:"value"`
+	}
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return errors.New("value 必须是字符串或 {type, value} 对象")
+	}
+	v.Type, v.Value = obj.Type, obj.Value
+	return nil
 }
 
 type setConfigOptionResult struct {

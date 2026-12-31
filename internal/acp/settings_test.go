@@ -71,7 +71,7 @@ func TestConfigOptionsAndSwitchModel(t *testing.T) {
 	// 切到 reviewer：回复里返回更新后的配置项，库里的快照同步更新，下一轮生效。
 	c.request("3", "session/set_config_option", map[string]any{
 		"sessionId": created.SessionID, "configId": "model",
-		"value": map[string]any{"type": "select", "value": "reviewer"},
+		"value": "reviewer",
 	})
 	m, _ = c.until("3")
 	var switched setConfigOptionResult
@@ -103,10 +103,10 @@ func TestConfigOptionsAndSwitchModel(t *testing.T) {
 		t.Fatalf("切换后的请求 = %+v", req)
 	}
 
-	// value 也接受 provider/model 快照，能匹配回别名；type 可以省略。
+	// value 也接受 provider/model 快照，能匹配回别名。
 	c.request("5", "session/set_config_option", map[string]any{
 		"sessionId": created.SessionID, "configId": "model",
-		"value": map[string]any{"value": "copilot/deepseek-v4.1-flash-ioa"},
+		"value": "copilot/deepseek-v4.1-flash-ioa",
 	})
 	m, _ = c.until("5")
 	if m.Error != nil || json.Unmarshal(m.Result, &switched) != nil || switched.ConfigOptions[0].CurrentValue != "default" {
@@ -118,11 +118,11 @@ func TestConfigOptionsAndSwitchModel(t *testing.T) {
 		params map[string]any
 		code   int
 	}{
-		{"不支持的 configId", map[string]any{"sessionId": created.SessionID, "configId": "mode", "value": map[string]any{"value": "reviewer"}}, codeInvalidParams},
-		{"不存在的别名", map[string]any{"sessionId": created.SessionID, "configId": "model", "value": map[string]any{"value": "nope"}}, codeInvalidParams},
+		{"不支持的 configId", map[string]any{"sessionId": created.SessionID, "configId": "mode", "value": "reviewer"}, codeInvalidParams},
+		{"不存在的别名", map[string]any{"sessionId": created.SessionID, "configId": "model", "value": "nope"}, codeInvalidParams},
 		{"不支持的 value 类型", map[string]any{"sessionId": created.SessionID, "configId": "model", "value": map[string]any{"type": "boolean", "value": true}}, codeInvalidParams},
-		{"缺少 configId", map[string]any{"sessionId": created.SessionID}, codeInvalidParams},
-		{"会话没有打开", map[string]any{"sessionId": "00000000", "configId": "model", "value": map[string]any{"value": "reviewer"}}, codeNotFound},
+		{"缺少 configId", map[string]any{"sessionId": created.SessionID, "value": "reviewer"}, codeInvalidParams},
+		{"会话没有打开", map[string]any{"sessionId": "00000000", "configId": "model", "value": "reviewer"}, codeNotFound},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c.request("99", "session/set_config_option", tc.params)
@@ -131,9 +131,10 @@ func TestConfigOptionsAndSwitchModel(t *testing.T) {
 	}
 
 	// 切回 reviewer 并落库，换一个进程加载会话时仍能看出选的是哪个别名。
+	// 这里用 {type, value} 对象写法验证兼容性（按 ACP schema 标准写法是字符串）。
 	c.request("6", "session/set_config_option", map[string]any{
 		"sessionId": created.SessionID, "configId": "model",
-		"value": map[string]any{"value": "reviewer"},
+		"value": map[string]any{"type": "select", "value": "reviewer"},
 	})
 	c.until("6")
 	c.close()

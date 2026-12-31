@@ -91,8 +91,12 @@ func (s *Server) setConfigOption(raw json.RawMessage) (any, *rpcError) {
 	if p.ConfigID != modelOptionID {
 		return nil, errorf(codeInvalidParams, "不支持的配置项 %q", p.ConfigID)
 	}
-	if p.Value.Type != "" && p.Value.Type != "select" {
-		return nil, errorf(codeInvalidParams, "不支持的配置项值类型 %q", p.Value.Type)
+	valueType := p.Value.Type
+	if valueType == "" {
+		valueType = p.Type
+	}
+	if valueType != "" && valueType != "select" {
+		return nil, errorf(codeInvalidParams, "不支持的配置项值类型 %q", valueType)
 	}
 	cfg, rpcErr := s.loadConfig()
 	if rpcErr != nil {

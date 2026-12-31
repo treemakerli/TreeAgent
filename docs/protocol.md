@@ -196,11 +196,11 @@ run                    任务根 span，offset 为 0，耗时等于 wallMs
 - 切换用 `session/set_config_option`：
 
 ```
-→ {"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"6ec4042e","configId":"model","value":{"type":"select","value":"reviewer"}}}
+→ {"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"6ec4042e","configId":"model","value":"reviewer"}}
 ← {"jsonrpc":"2.0","id":4,"result":{"configOptions":[{"id":"model","name":"模型","category":"model","type":"select","currentValue":"reviewer","options":[...]}]}}
 ```
 
-  `value.type` 可以省略；`value.value` 可以是别名，也可以是 `provider/model` 快照。修改立即写入会话库，下一轮任务生效（正在执行的那一轮仍用旧模型）。会话正在执行任务返回 `-32600`，会话没打开返回 `-32002`，`configId` 不支持、别名不存在或参数不合法返回 `-32602`。
+  `value` 是字符串（别名或 `provider/model` 快照），按 ACP schema 的标准写法；同时兼容 `{"type":"select","value":"reviewer"}` 对象写法，`type` 可省略。修改立即写入会话库，下一轮任务生效（正在执行的那一轮仍用旧模型）。会话正在执行任务返回 `-32600`，会话没打开返回 `-32002`，`configId` 不支持、别名不存在或参数不合法返回 `-32602`。
 - 别名表变化后，TreeAgent 会给每个已打开的会话发 `session/update`：
 
 ```
