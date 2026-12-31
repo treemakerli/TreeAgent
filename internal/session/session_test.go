@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -283,6 +284,118 @@ func isHex(s string, n int) bool {
 	}
 	_, err := hex.DecodeString(s)
 	return err == nil
+}
+
+func TestRunStatsAndTraces(t *testing.T) {
+	st := openStore(t, filepath.Join(t.TempDir(), "a.db"))
+	s := newSession(t, st)
+	started := time.Now()
+
+	// 第一次任务：有步、模型请求和工具调用，正常结束。
+	if err := s.Append(llm.Message{Role: "user", Content: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	trace1, root1, err := s.StartRun()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stepID, llmSpanID, toolID, errSpanID := NewSpanID(), NewSpanID(), NewSpanID(), NewSpanID()
+	for _, sp := range []Span{
+		{SpanID: stepID, TraceID: trace1, ParentSpanID: root1, Kind: "step", Name: "step",
+			StartedAt: started, OffsetMs: 1, DurationMs: 100, Status: "ok"},
+		{SpanID: llmSpanID, TraceID: trace1, ParentSpanID: stepID, Kind: "llm", Name: "m",
+			StartedAt: started, OffsetMs: 2, DurationMs: 50, Status: "ok"},
+		{SpanID: toolID, TraceID: trace1, ParentSpanID: stepID, Kind: "tool", Name: "read",
+			StartedAt: started, OffsetMs: 60, DurationMs: 1.5, Status: "ok"},
+		{SpanID: errSpanID, TraceID: trace1, ParentSpanID: stepID, Kind: "tool", Name: "read",
+			StartedAt: started, OffsetMs: 70, DurationMs: 0, Status: "error"},
+		{SpanID: NewSpanID(), TraceID: trace1, ParentSpanID: stepID, Kind: "tool", Name: "bash",
+			StartedAt: started, OffsetMs: 10, DurationMs: 2.5, Status: "ok"},
+	} {
+		if err := s.AppendSpan(sp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.AppendReply(llm.Message{Role: "assistant", Content: "ok"}, Turn{
+		TraceID: trace1, SpanID: llmSpanID, FinishReason: "stop", TTFT: 250 * time.Millisecond,
+		Latency: 900 * time.Millisecond,
+		Usage: llm.Usage{PromptTokens: 20, CompletionTokens: 4, TotalTokens: 24,
+			PromptCacheHitTokens: 16, PromptCacheMissTokens: 4,
+			CompletionTokensDetails: &llm.CompletionTokensDetails{ReasoningTokens: 3}, Credit: 0.25},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishRun(trace1, RunResult{
+		StopReason: "end_turn", Status: "ok", StartedAt: started, RootSpanID: root1,
+		Wall: 2 * time.Second, ContextBuild: 10 * time.Millisecond,
+		LLM: time.Second, Tool: 5 * time.Millisecond, Approval: 20 * time.Millisecond,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	stats, err := st.RunStats(s.Meta.ID, trace1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.TraceID != trace1 || stats.SessionID != s.Meta.ID || stats.Model != "m" ||
+		stats.StopReason != "end_turn" || stats.Status != "ok" ||
+		stats.StartedAt == "" || stats.FinishedAt == "" ||
+		stats.WallMs != 2000 || stats.ContextBuildMs != 10 || stats.LLMMs != 1000 ||
+		stats.ToolMs != 5 || stats.ApprovalMs != 20 {
+		t.Fatalf("RunStats = %+v", stats)
+	}
+	if len(stats.Rounds) != 1 {
+		t.Fatalf("rounds = %+v", stats.Rounds)
+	}
+	r := stats.Rounds[0]
+	if r.SpanID != llmSpanID || r.LatencyMs != 900 || r.TTFTMs != 250 ||
+		r.PromptTokens != 20 || r.CompletionTokens != 4 || r.TotalTokens != 24 ||
+		r.CacheHitTokens != 16 || r.CacheMissTokens != 4 || r.ReasoningTokens != 3 ||
+		r.Credit != 0.25 || r.FinishReason != "stop" {
+		t.Fatalf("round = %+v", r)
+	}
+	// 工具按首次调用顺序聚合：bash 的 offset 最小，排在 read 前。
+	if len(stats.Tools) != 2 ||
+		stats.Tools[0] != (ToolStats{Name: "bash", Calls: 1, Errors: 0, TotalMs: 2.5, MaxMs: 2.5}) ||
+		stats.Tools[1] != (ToolStats{Name: "read", Calls: 2, Errors: 1, TotalMs: 1.5, MaxMs: 1.5}) {
+		t.Fatalf("tools = %+v", stats.Tools)
+	}
+	// spans 按 offset 排序，根 span 的 parent 为空。
+	if len(stats.Spans) != 6 {
+		t.Fatalf("spans = %+v", stats.Spans)
+	}
+	if root := stats.Spans[0]; root.Kind != "run" || root.ParentSpanID != "" || root.OffsetMs != 0 || root.DurationMs != 2000 {
+		t.Fatalf("根 span = %+v", root)
+	}
+	if llm := stats.Spans[2]; llm.SpanID != llmSpanID || llm.ParentSpanID != stepID || llm.DurationMs != 50 {
+		t.Fatalf("llm span = %+v", llm)
+	}
+
+	// 属于别的会话或不存在、还没收尾的任务都查不到统计。
+	if _, err := st.RunStats("00000000", trace1); !errors.Is(err, ErrRunNotFound) {
+		t.Fatalf("别的会话: %v", err)
+	}
+	if _, err := st.RunStats(s.Meta.ID, strings.Repeat("0", 32)); !errors.Is(err, ErrRunNotFound) {
+		t.Fatalf("不存在的任务: %v", err)
+	}
+
+	// 第二次任务：只开始没结束，统计不可用。
+	if err := s.Append(llm.Message{Role: "user", Content: "two"}); err != nil {
+		t.Fatal(err)
+	}
+	trace2, _, err := s.StartRun()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RunStats(s.Meta.ID, trace2); !errors.Is(err, ErrRunUnfinished) {
+		t.Fatalf("未结束任务: %v", err)
+	}
+
+	// 重放历史时用：用户消息 seq → 任务 ID。消息依次是 user(1)、assistant(2)、user(3)。
+	traces, err := st.RunTraces(s.Meta.ID)
+	if err != nil || len(traces) != 2 || traces[1] != trace1 || traces[3] != trace2 {
+		t.Fatalf("RunTraces = %v, %v", traces, err)
+	}
 }
 
 func TestLoadUnknownSession(t *testing.T) {

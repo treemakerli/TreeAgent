@@ -98,6 +98,69 @@ type cancelParams struct {
 	SessionID string `json:"sessionId"`
 }
 
+// statsParams 是 session/stats 的参数。traceId 必须属于 sessionId。
+type statsParams struct {
+	SessionID string `json:"sessionId"`
+	TraceID   string `json:"traceId"`
+}
+
+// runStats 是 session/stats 的返回。汇总字段与 _meta.treeagent 同名同义，直接复用 turnStats。
+type runStats struct {
+	turnStats
+	SessionID  string       `json:"sessionId"`
+	Model      string       `json:"model"`
+	StartedAt  string       `json:"startedAt"`
+	FinishedAt string       `json:"finishedAt"`
+	StopReason string       `json:"stopReason"`
+	Status     string       `json:"status"` // 根 span 的状态：ok | error | cancelled
+	Rounds     []roundStats `json:"rounds"` // 每次模型请求一条，按请求顺序
+	Tools      []toolStats  `json:"tools"`  // 按工具名聚合，按首次调用顺序
+	Spans      []spanStats  `json:"spans"`  // 整条时间线，按 offsetMs 升序
+}
+
+type roundStats struct {
+	Index            int     `json:"index"` // 第几轮，从 1 开始
+	SpanID           string  `json:"spanId"`
+	LatencyMs        int64   `json:"latencyMs"`
+	TTFTMs           int64   `json:"ttftMs"`
+	PromptTokens     int     `json:"promptTokens"`
+	CompletionTokens int     `json:"completionTokens"`
+	TotalTokens      int     `json:"totalTokens"`
+	CacheHitTokens   int     `json:"cacheHitTokens"`
+	CacheMissTokens  int     `json:"cacheMissTokens"`
+	ReasoningTokens  int     `json:"reasoningTokens"`
+	Credit           float64 `json:"credit"`
+	FinishReason     string  `json:"finishReason"`
+}
+
+type toolStats struct {
+	Name    string  `json:"name"`
+	Calls   int     `json:"calls"`
+	Errors  int     `json:"errors"` // 状态不是 ok 的调用，含被拒绝和中断
+	TotalMs float64 `json:"totalMs"`
+	AvgMs   float64 `json:"avgMs"`
+	MaxMs   float64 `json:"maxMs"`
+}
+
+type spanStats struct {
+	SpanID       string  `json:"spanId"`
+	ParentSpanID *string `json:"parentSpanId"` // null 表示根 span
+	Kind         string  `json:"kind"`
+	Name         string  `json:"name"`
+	OffsetMs     float64 `json:"offsetMs"`
+	DurationMs   float64 `json:"durationMs"`
+	Status       string  `json:"status"`
+}
+
+// updateMeta 是 session/update 里 update 对象的 _meta。重放历史时标出消息所属任务的 traceId。
+type updateMeta struct {
+	TreeAgent updateTrace `json:"treeagent"`
+}
+
+type updateTrace struct {
+	TraceID string `json:"traceId"`
+}
+
 type contentBlock struct {
 	Type string `json:"type"` // text | resource_link
 	Text string `json:"text"`
@@ -113,6 +176,7 @@ type sessionNotification struct {
 type messageChunk struct {
 	SessionUpdate string       `json:"sessionUpdate"` // user_message_chunk | agent_message_chunk
 	Content       contentBlock `json:"content"`
+	Meta          *updateMeta  `json:"_meta,omitempty"`
 }
 
 // toolCall 兼作 tool_call（新出现）和 tool_call_update（只带变化的字段）。
@@ -126,6 +190,7 @@ type toolCall struct {
 	Content       []toolContent   `json:"content,omitempty"`
 	Locations     []location      `json:"locations,omitempty"`
 	RawInput      json.RawMessage `json:"rawInput,omitempty"`
+	Meta          *updateMeta     `json:"_meta,omitempty"`
 }
 
 type toolContent struct {

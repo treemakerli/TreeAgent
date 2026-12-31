@@ -27,9 +27,12 @@ var schema string
 const timeLayout = "2006-01-02T15:04:05.000Z07:00"
 
 // ErrNotFound 表示会话 ID 不存在，ErrBusy 表示会话正在别处执行任务。
+// ErrRunNotFound 表示任务不存在或不属于该会话，ErrRunUnfinished 表示任务还没收尾。
 var (
-	ErrNotFound = errors.New("会话不存在")
-	ErrBusy     = errors.New("会话正在执行另一个任务")
+	ErrNotFound      = errors.New("会话不存在")
+	ErrBusy          = errors.New("会话正在执行另一个任务")
+	ErrRunNotFound   = errors.New("任务不存在")
+	ErrRunUnfinished = errors.New("任务还没结束")
 )
 
 type Store struct {
@@ -224,8 +227,11 @@ func (s *Session) StartRun() (traceID, rootSpanID string, err error) {
 	if err != nil {
 		return "", "", err
 	}
-	_, err = s.store.db.Exec(
-		"INSERT INTO runs (trace_id, session_id, created_at) VALUES (?, ?, ?)", traceID, s.Meta.ID, now())
+	// user_seq 记下刚写入的用户消息（seq 最大的那条），重放历史时靠它把消息对到所属任务。
+	_, err = s.store.db.Exec(`
+		INSERT INTO runs (trace_id, session_id, user_seq, created_at)
+		VALUES (?1, ?2, (SELECT COALESCE(MAX(seq), 0) FROM messages WHERE session_id = ?2), ?3)`,
+		traceID, s.Meta.ID, now())
 	if err != nil {
 		return "", "", err
 	}
@@ -422,6 +428,178 @@ func (s *Session) save(m llm.Message, related func(tx *sql.Tx, messageID int64) 
 	s.saved = true
 	s.Messages = append(s.Messages, m)
 	return nil
+}
+
+// RunStats 是一次已结束任务的完整统计，见 ACP 的 session/stats。
+// 汇总（各轮求和、吞吐等）由调用方从这些原始记录计算。
+type RunStats struct {
+	TraceID        string
+	SessionID      string
+	Model          string
+	StartedAt      string // runs.created_at，UTC
+	FinishedAt     string // runs.finished_at，UTC
+	StopReason     string
+	Status         string // 根 span 的状态：ok | error | cancelled
+	WallMs         int64
+	ContextBuildMs int64
+	LLMMs          int64
+	ToolMs         int64
+	ApprovalMs     int64
+	Rounds         []RoundStats // 每次模型请求一条，按请求顺序
+	Tools          []ToolStats  // 按工具名聚合，按首次调用顺序
+	Spans          []SpanStats  // 整条时间线，按 offset_ms 升序
+}
+
+// RoundStats 是 api_turns 里的一次模型请求。
+type RoundStats struct {
+	SpanID           string // 对应的 llm span；没有记录时为空
+	LatencyMs        int64
+	TTFTMs           int64
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+	CacheHitTokens   int
+	CacheMissTokens  int
+	ReasoningTokens  int
+	Credit           float64
+	FinishReason     string
+}
+
+// ToolStats 是一种工具的调用汇总，来自 kind='tool' 的 span。
+type ToolStats struct {
+	Name    string
+	Calls   int
+	Errors  int // 状态不是 ok 的调用，含被拒绝和中断
+	TotalMs float64
+	MaxMs   float64
+}
+
+// SpanStats 是 spans 表里的一行。
+type SpanStats struct {
+	SpanID       string
+	ParentSpanID string // 空表示根 span
+	Kind         string
+	Name         string
+	OffsetMs     float64
+	DurationMs   float64
+	Status       string
+}
+
+// RunStats 查询一次已结束任务的统计。任务不存在或不属于该会话时返回 ErrRunNotFound，
+// 任务还没收尾（进程异常退出等）时返回 ErrRunUnfinished，此时没有可用的统计。
+func (st *Store) RunStats(sessionID, traceID string) (*RunStats, error) {
+	res := &RunStats{}
+	var finished sql.NullString
+	err := st.db.QueryRow(`
+		SELECT r.trace_id, r.session_id, s.model, r.created_at, r.finished_at, r.stop_reason,
+		       r.wall_ms, r.context_build_ms, r.llm_ms, r.tool_ms, r.approval_ms,
+		       COALESCE((SELECT status FROM spans sp WHERE sp.trace_id = r.trace_id AND sp.kind = 'run' LIMIT 1), '')
+		FROM runs r JOIN sessions s ON s.id = r.session_id
+		WHERE r.trace_id = ? AND r.session_id = ?`, traceID, sessionID).
+		Scan(&res.TraceID, &res.SessionID, &res.Model, &res.StartedAt, &finished, &res.StopReason,
+			&res.WallMs, &res.ContextBuildMs, &res.LLMMs, &res.ToolMs, &res.ApprovalMs, &res.Status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: %s", ErrRunNotFound, traceID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !finished.Valid {
+		return nil, fmt.Errorf("%w: %s", ErrRunUnfinished, traceID)
+	}
+	res.FinishedAt = finished.String
+	if res.Rounds, err = st.roundsOf(traceID); err != nil {
+		return nil, err
+	}
+	if res.Tools, err = st.toolsOf(traceID); err != nil {
+		return nil, err
+	}
+	if res.Spans, err = st.spansOf(traceID); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func (st *Store) roundsOf(traceID string) ([]RoundStats, error) {
+	rows, err := st.db.Query(`
+		SELECT COALESCE(span_id, ''), latency_ms, ttft_ms, prompt_tokens, completion_tokens, total_tokens,
+		       cache_hit_tokens, cache_miss_tokens, reasoning_tokens, credit, finish_reason
+		FROM api_turns WHERE trace_id = ? ORDER BY id`, traceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var rounds []RoundStats
+	for rows.Next() {
+		var r RoundStats
+		if err := rows.Scan(&r.SpanID, &r.LatencyMs, &r.TTFTMs, &r.PromptTokens, &r.CompletionTokens,
+			&r.TotalTokens, &r.CacheHitTokens, &r.CacheMissTokens, &r.ReasoningTokens, &r.Credit, &r.FinishReason); err != nil {
+			return nil, err
+		}
+		rounds = append(rounds, r)
+	}
+	return rounds, rows.Err()
+}
+
+func (st *Store) toolsOf(traceID string) ([]ToolStats, error) {
+	rows, err := st.db.Query(`
+		SELECT name, COUNT(*), SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END), SUM(duration_ms), MAX(duration_ms)
+		FROM spans WHERE trace_id = ? AND kind = 'tool'
+		GROUP BY name ORDER BY MIN(offset_ms), MIN(id)`, traceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var tools []ToolStats
+	for rows.Next() {
+		var t ToolStats
+		if err := rows.Scan(&t.Name, &t.Calls, &t.Errors, &t.TotalMs, &t.MaxMs); err != nil {
+			return nil, err
+		}
+		tools = append(tools, t)
+	}
+	return tools, rows.Err()
+}
+
+func (st *Store) spansOf(traceID string) ([]SpanStats, error) {
+	rows, err := st.db.Query(`
+		SELECT span_id, COALESCE(parent_span_id, ''), kind, name, offset_ms, duration_ms, status
+		FROM spans WHERE trace_id = ? ORDER BY offset_ms, id`, traceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var spans []SpanStats
+	for rows.Next() {
+		var s SpanStats
+		if err := rows.Scan(&s.SpanID, &s.ParentSpanID, &s.Kind, &s.Name, &s.OffsetMs, &s.DurationMs, &s.Status); err != nil {
+			return nil, err
+		}
+		spans = append(spans, s)
+	}
+	return spans, rows.Err()
+}
+
+// RunTraces 返回会话里每条任务对应的用户消息 seq 和任务 ID，按任务开始顺序。
+// 重放历史时用它在每条 update 上标出所属任务的 traceId。
+func (st *Store) RunTraces(sessionID string) (map[int]string, error) {
+	rows, err := st.db.Query("SELECT user_seq, trace_id FROM runs WHERE session_id = ? ORDER BY rowid", sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	traces := map[int]string{}
+	for rows.Next() {
+		var seq int
+		var traceID string
+		if err := rows.Scan(&seq, &traceID); err != nil {
+			return nil, err
+		}
+		if seq > 0 {
+			traces[seq] = traceID
+		}
+	}
+	return traces, rows.Err()
 }
 
 func now() string { return time.Now().UTC().Format(timeLayout) }

@@ -176,6 +176,44 @@ func summary(t *testing.T, m message) string {
 	return u.SessionUpdate + " " + u.ToolCallID + " " + u.Status
 }
 
+// untilRaw 读到指定请求的回复为止，返回回复和期间的原始 session/update 参数。
+func (c *client) untilRaw(id string) (message, []json.RawMessage) {
+	c.t.Helper()
+	var updates []json.RawMessage
+	for {
+		m := c.next()
+		switch {
+		case m.Method == "session/update":
+			updates = append(updates, m.Params)
+		case string(m.ID) == id && m.Method == "":
+			return m, updates
+		default:
+			c.t.Fatalf("意外的消息: %s", encode(m))
+		}
+	}
+}
+
+// updateTraceID 取出 session/update 的 update._meta.treeagent.traceId，没有时返回空串。
+func updateTraceID(t *testing.T, params json.RawMessage) string {
+	t.Helper()
+	var p struct {
+		Update struct {
+			Meta *struct {
+				TreeAgent struct {
+					TraceID string `json:"traceId"`
+				} `json:"treeagent"`
+			} `json:"_meta"`
+		} `json:"update"`
+	}
+	if err := json.Unmarshal(params, &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Update.Meta == nil {
+		return ""
+	}
+	return p.Update.Meta.TreeAgent.TraceID
+}
+
 func (c *client) newSession(cwd string) string {
 	c.t.Helper()
 	c.request("1", "session/new", map[string]any{"cwd": cwd, "mcpServers": []any{}})
@@ -460,6 +498,211 @@ func TestPromptMetaReportsCacheUsage(t *testing.T) {
 	if len(raw.Meta.TreeAgent) != 18 {
 		t.Errorf("_meta.treeagent 字段数 = %d，期望 18: %s", len(raw.Meta.TreeAgent), encode(m))
 	}
+}
+
+func TestLoadReplaysTraceMeta(t *testing.T) {
+	db, cwd := filepath.Join(t.TempDir(), "a.db"), t.TempDir()
+	c := start(t, db, say("一"), use("r", "read", `{"path":"."}`), say("二"))
+	id := c.newSession(cwd)
+
+	// 实时任务的 update 不带 _meta，traceId 在 prompt 回复里。
+	c.prompt("2", id, "第一次")
+	m, live := c.untilRaw("2")
+	if m.Error != nil {
+		t.Fatalf("%s", encode(m))
+	}
+	var pr promptResult
+	if err := json.Unmarshal(m.Result, &pr); err != nil {
+		t.Fatal(err)
+	}
+	trace1 := pr.Meta.Stats.TraceID
+	if len(live) != 1 {
+		t.Fatalf("实时 update 数 = %d", len(live))
+	}
+	for _, u := range live {
+		if got := updateTraceID(t, u); got != "" {
+			t.Fatalf("实时 update 不应带 traceId: %s", u)
+		}
+	}
+
+	c.prompt("3", id, "第二次")
+	m, _ = c.untilRaw("3")
+	if m.Error != nil {
+		t.Fatalf("%s", encode(m))
+	}
+	if err := json.Unmarshal(m.Result, &pr); err != nil {
+		t.Fatal(err)
+	}
+	trace2 := pr.Meta.Stats.TraceID
+	if !isHexID(trace1, 32) || !isHexID(trace2, 32) || trace1 == trace2 {
+		t.Fatalf("traceId = %q %q", trace1, trace2)
+	}
+	c.close()
+
+	// 换一个进程加载历史：回复仍是 {}，重放的每条 update 带上所属任务的 traceId。
+	c = start(t, db)
+	c.request("2", "session/load", map[string]any{"sessionId": id, "cwd": cwd, "mcpServers": []any{}})
+	loaded, replayed := c.untilRaw("2")
+	if loaded.Error != nil {
+		t.Fatalf("%s", encode(loaded))
+	}
+	if string(loaded.Result) != "{}" {
+		t.Fatalf("session/load 回复 = %s", loaded.Result)
+	}
+	want := []string{trace1, trace1, trace2, trace2, trace2}
+	if len(replayed) != len(want) {
+		t.Fatalf("重放 update 数 = %d，期望 %d", len(replayed), len(want))
+	}
+	for i, u := range replayed {
+		if got := updateTraceID(t, u); got != want[i] {
+			t.Fatalf("第 %d 条 update 的 traceId = %q，期望 %q: %s", i+1, got, want[i], u)
+		}
+	}
+}
+
+func TestSessionStats(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.db")
+	c := startWith(t, path, &scripted{
+		replies: []llm.Message{use("r", "read", `{"path":"."}`), say("好")},
+		usage: []llm.Usage{
+			{PromptTokens: 100, CompletionTokens: 10, TotalTokens: 110, PromptCacheHitTokens: 0, PromptCacheMissTokens: 100,
+				CompletionTokensDetails: &llm.CompletionTokensDetails{ReasoningTokens: 4}, Credit: 0.01},
+			{PromptTokens: 200, CompletionTokens: 20, TotalTokens: 220, PromptCacheHitTokens: 192, PromptCacheMissTokens: 8,
+				CompletionThinkingTokens: 6, Credit: 0.02},
+		},
+	})
+	id := c.newSession(t.TempDir())
+	c.prompt("2", id, "go")
+	m, _ := c.until("2")
+	var pr promptResult
+	if m.Error != nil || json.Unmarshal(m.Result, &pr) != nil {
+		t.Fatalf("%s", encode(m))
+	}
+	promptStats := pr.Meta.Stats
+
+	c.request("3", "session/stats", map[string]any{"sessionId": id, "traceId": promptStats.TraceID})
+	m, _ = c.until("3")
+	if m.Error != nil {
+		t.Fatalf("%s", encode(m))
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(m.Result, &raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{
+		"traceId", "sessionId", "model", "startedAt", "finishedAt", "stopReason", "status",
+		"steps", "toolCalls", "tokens", "promptTokens", "completionTokens", "cacheHitTokens", "cacheMissTokens",
+		"reasoningTokens", "credit", "ttftMs", "throughput",
+		"wallMs", "contextBuildMs", "llmMs", "toolMs", "approvalMs", "overheadMs",
+		"rounds", "tools", "spans",
+	} {
+		if _, ok := raw[key]; !ok {
+			t.Errorf("session/stats 缺少字段 %s: %s", key, m.Result)
+		}
+	}
+	if len(raw) != 27 {
+		t.Errorf("session/stats 字段数 = %d，期望 27: %s", len(raw), m.Result)
+	}
+
+	var st runStats
+	if err := json.Unmarshal(m.Result, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.TraceID != promptStats.TraceID || st.SessionID != id || st.Model != "m" ||
+		st.StopReason != "end_turn" || st.Status != "ok" || st.StartedAt == "" || st.FinishedAt == "" {
+		t.Fatalf("stats = %+v", st)
+	}
+	// 汇总字段与 prompt 回复里的 _meta.treeagent 一致。
+	if st.Steps != promptStats.Steps || st.ToolCalls != promptStats.ToolCalls || st.Tokens != promptStats.Tokens ||
+		st.PromptTokens != 300 || st.CompletionTokens != 30 || st.CacheHitTokens != 192 || st.CacheMissTokens != 108 ||
+		st.ReasoningTokens != 10 || math.Abs(st.Credit-0.03) > 1e-9 || st.TTFTMs != promptStats.TTFTMs {
+		t.Fatalf("汇总 = %+v", st)
+	}
+	if st.WallMs != st.ContextBuildMs+st.LLMMs+st.ToolMs+st.ApprovalMs+st.OverheadMs {
+		t.Fatalf("耗时 = %+v", st.turnStats)
+	}
+
+	if len(st.Rounds) != 2 {
+		t.Fatalf("rounds = %+v", st.Rounds)
+	}
+	r1, r2 := st.Rounds[0], st.Rounds[1]
+	if r1.Index != 1 || r1.TotalTokens != 110 || r1.PromptTokens != 100 || r1.CompletionTokens != 10 ||
+		r1.CacheHitTokens != 0 || r1.CacheMissTokens != 100 || r1.ReasoningTokens != 4 || math.Abs(r1.Credit-0.01) > 1e-9 {
+		t.Fatalf("round 1 = %+v", r1)
+	}
+	if r2.Index != 2 || r2.TotalTokens != 220 || r2.CacheHitTokens != 192 || r2.CacheMissTokens != 8 ||
+		r2.ReasoningTokens != 6 || math.Abs(r2.Credit-0.02) > 1e-9 || !isHexID(r1.SpanID, 16) || r1.SpanID == r2.SpanID {
+		t.Fatalf("round 2 = %+v", r2)
+	}
+
+	if len(st.Tools) != 1 || st.Tools[0].Name != "read" || st.Tools[0].Calls != 1 || st.Tools[0].Errors != 0 ||
+		st.Tools[0].TotalMs != st.Tools[0].MaxMs || st.Tools[0].AvgMs != st.Tools[0].TotalMs {
+		t.Fatalf("tools = %+v", st.Tools)
+	}
+
+	kinds := map[string]int{}
+	llmSpans := map[string]bool{}
+	var root *spanStats
+	for i := range st.Spans {
+		sp := st.Spans[i]
+		kinds[sp.Kind]++
+		if sp.Kind == "llm" {
+			llmSpans[sp.SpanID] = true
+		}
+		if sp.Kind == "run" {
+			root = &st.Spans[i]
+		}
+	}
+	if kinds["run"] != 1 || kinds["step"] != 2 || kinds["llm"] != 2 || kinds["tool"] != 1 || kinds["context_build"] != 3 {
+		t.Fatalf("spans kinds = %v", kinds)
+	}
+	if root == nil || root.ParentSpanID != nil || root.OffsetMs != 0 || root.Status != "ok" {
+		t.Fatalf("根 span = %+v", root)
+	}
+	if !llmSpans[r1.SpanID] || !llmSpans[r2.SpanID] {
+		t.Fatalf("rounds 的 spanId 应对应 llm span: %+v", st.Rounds)
+	}
+	var rawSpans []map[string]json.RawMessage
+	if err := json.Unmarshal(raw["spans"], &rawSpans); err != nil || len(rawSpans) != len(st.Spans) {
+		t.Fatalf("spans 元素格式不对: %s", raw["spans"])
+	}
+	foundRoot := false
+	for _, sp := range rawSpans {
+		if len(sp) != 7 {
+			t.Fatalf("span 字段数 = %d，期望 7: %v", len(sp), sp)
+		}
+		if string(sp["kind"]) == `"run"` {
+			foundRoot = true
+			if string(sp["parentSpanId"]) != "null" {
+				t.Fatalf("根 span 的 parentSpanId 应为 null: %v", sp)
+			}
+		}
+	}
+	if !foundRoot {
+		t.Fatalf("spans 里没有根 span: %s", raw["spans"])
+	}
+
+	// 参数缺失、任务不存在、任务不属于该会话。
+	c.request("4", "session/stats", map[string]any{"sessionId": id})
+	c.wantError("4", codeInvalidParams)
+	c.request("5", "session/stats", map[string]any{"sessionId": id, "traceId": strings.Repeat("0", 32)})
+	c.wantError("5", codeNotFound)
+	c.request("6", "session/stats", map[string]any{"sessionId": "00000000", "traceId": promptStats.TraceID})
+	c.wantError("6", codeNotFound)
+
+	// 未收尾的任务（比如进程被杀）没有统计。
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	unfinished := strings.Repeat("a", 32)
+	if _, err := db.Exec(`INSERT INTO runs (trace_id, session_id, user_seq, created_at) VALUES (?, ?, 0, ?)`,
+		unfinished, id, "2026-12-31T00:00:00.000Z"); err != nil {
+		t.Fatal(err)
+	}
+	c.request("7", "session/stats", map[string]any{"sessionId": id, "traceId": unfinished})
+	c.wantError("7", codeInvalidRequest)
 }
 
 func isHexID(s string, n int) bool {
