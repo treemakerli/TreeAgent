@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	_ "modernc.org/sqlite" // 注册名为 sqlite 的驱动
@@ -25,11 +26,21 @@ var schema string
 // 固定宽度的 UTC 时间，按文本排序就是按时间排序。
 const timeLayout = "2006-01-02T15:04:05.000Z07:00"
 
-type Store struct{ db *sql.DB }
+// ErrNotFound 表示会话 ID 不存在，ErrBusy 表示会话正在别处执行任务。
+var (
+	ErrNotFound = errors.New("会话不存在")
+	ErrBusy     = errors.New("会话正在执行另一个任务")
+)
+
+type Store struct {
+	db    *sql.DB
+	locks string // 锁文件目录，每个会话一个空文件
+}
 
 // OpenStore 打开数据库，文件或表不存在时自动创建。
 func OpenStore(path string) (*Store, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	locks := filepath.Join(filepath.Dir(path), "locks")
+	if err := os.MkdirAll(locks, 0o700); err != nil {
 		return nil, err
 	}
 	// 会话里可能有源码和命令输出，先以 0600 建好文件，SQLite 的附属文件会沿用这个权限。
@@ -52,7 +63,7 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("初始化数据库 %s 失败: %w", path, err)
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, locks: locks}, nil
 }
 
 func (st *Store) Close() error { return st.db.Close() }
@@ -70,10 +81,12 @@ type Meta struct {
 type Session struct {
 	Meta     Meta
 	Messages []llm.Message
-	db       *sql.DB
+	store    *Store
+	saved    bool // sessions 表里是否已有这一行
 }
 
 // Create 新建会话，ID 和创建时间由这里生成。
+// 写入第一条消息时才一起落库，所以数据库里没有空会话。
 func (st *Store) Create(meta Meta) (*Session, error) {
 	id := make([]byte, 4)
 	if _, err := rand.Read(id); err != nil {
@@ -81,14 +94,34 @@ func (st *Store) Create(meta Meta) (*Session, error) {
 	}
 	meta.ID = hex.EncodeToString(id)
 	meta.CreatedAt = time.Now().UTC().Truncate(time.Millisecond)
-	_, err := st.db.Exec(`
-		INSERT INTO sessions (id, title, model, cwd, system_prompt, created_at)
-		VALUES (?, ?, ?, ?, ?, ?)`,
-		meta.ID, meta.Title, meta.Model, meta.CWD, meta.SystemPrompt, meta.CreatedAt.Format(timeLayout))
+	return &Session{Meta: meta, store: st}, nil
+}
+
+// Lock 独占会话，直到调用返回的 unlock。拿不到时立即返回 ErrBusy。
+//
+// 每次执行任务前都要加锁：两个进程同时续写会把历史交错在一起。加锁后会重新读取历史，
+// 所以命令行和图形客户端可以轮流使用同一个会话。进程崩溃时系统会自动释放锁。
+func (s *Session) Lock() (unlock func(), err error) {
+	f, err := os.OpenFile(filepath.Join(s.store.locks, s.Meta.ID), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	return &Session{Meta: meta, db: st.db}, nil
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("%w: %s", ErrBusy, s.Meta.ID)
+		}
+		return nil, err
+	}
+	if s.saved {
+		latest, err := s.store.Load(s.Meta.ID)
+		if err != nil {
+			f.Close()
+			return nil, err
+		}
+		s.Messages = latest.Messages
+	}
+	return func() { f.Close() }, nil // 关闭文件即释放锁
 }
 
 const selectMeta = "SELECT id, title, model, cwd, system_prompt, created_at FROM sessions "
@@ -97,7 +130,7 @@ const selectMeta = "SELECT id, title, model, cwd, system_prompt, created_at FROM
 func (st *Store) Load(id string) (*Session, error) {
 	meta, err := scanMeta(st.db.QueryRow(selectMeta+"WHERE id = ?", id))
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil, fmt.Errorf("会话 %q 不存在", id)
+		return nil, fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
 	if err != nil {
 		return nil, err
@@ -111,7 +144,7 @@ func (st *Store) Load(id string) (*Session, error) {
 	}
 	defer rows.Close()
 
-	s := &Session{Meta: meta, db: st.db}
+	s := &Session{Meta: meta, store: st, saved: true}
 	for rows.Next() {
 		var m llm.Message
 		var calls string
@@ -130,7 +163,7 @@ func (st *Store) Load(id string) (*Session, error) {
 
 // List 返回所有会话信息，新的在前。
 func (st *Store) List() ([]Meta, error) {
-	rows, err := st.db.Query(selectMeta + "ORDER BY created_at DESC")
+	rows, err := st.db.Query(selectMeta + "ORDER BY created_at DESC, rowid DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -224,11 +257,22 @@ func (s *Session) save(m llm.Message, related func(tx *sql.Tx, messageID int64) 
 		callID = m.ToolCallID
 	}
 
-	tx, err := s.db.Begin()
+	tx, err := s.store.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback() // 提交之后再调用没有作用
+
+	if !s.saved {
+		_, err := tx.Exec(`
+			INSERT INTO sessions (id, title, model, cwd, system_prompt, created_at)
+			VALUES (?, ?, ?, ?, ?, ?)`,
+			s.Meta.ID, s.Meta.Title, s.Meta.Model, s.Meta.CWD, s.Meta.SystemPrompt,
+			s.Meta.CreatedAt.Format(timeLayout))
+		if err != nil {
+			return err
+		}
+	}
 
 	result, err := tx.Exec(`
 		INSERT INTO messages (session_id, seq, role, content, tool_calls, tool_call_id, created_at)
@@ -250,6 +294,7 @@ func (s *Session) save(m llm.Message, related func(tx *sql.Tx, messageID int64) 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.saved = true
 	s.Messages = append(s.Messages, m)
 	return nil
 }

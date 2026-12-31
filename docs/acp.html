@@ -1,0 +1,878 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TreeAgent ACP 改动讲解</title>
+<style>
+:root {
+  --bg: #f6f5f0;
+  --surface: #fffefb;
+  --surface-2: #efede5;
+  --ink: #1c2620;
+  --ink-2: #43524a;
+  --muted: #6f7f76;
+  --line: #dfdcd0;
+  --accent: #1a7a55;
+  --accent-soft: #e3f1e9;
+  --blue: #2b5f9e;
+  --blue-soft: #e8f0fa;
+  --amber: #a15c07;
+  --amber-soft: #fbefdc;
+  --purple: #6b4aa0;
+  --purple-soft: #f0eaf8;
+  --code-bg: #111815;
+  --code-ink: #dfe9e2;
+  --radius: 14px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1412;
+    --surface: #161d1a;
+    --surface-2: #1c2622;
+    --ink: #e8f0ea;
+    --ink-2: #c2d0c7;
+    --muted: #8ea198;
+    --line: #2a3631;
+    --accent: #4dbb8a;
+    --accent-soft: #173228;
+    --blue: #7fb2ef;
+    --blue-soft: #182838;
+    --amber: #e0a44a;
+    --amber-soft: #33270f;
+    --purple: #b195e8;
+    --purple-soft: #271f39;
+    --code-bg: #0b100e;
+  }
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 15.5px/1.78 -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+.toc {
+  position: fixed; inset: 0 auto 0 0; width: 236px;
+  padding: 32px 18px 40px 22px; overflow-y: auto;
+  border-right: 1px solid var(--line); background: var(--bg);
+}
+.toc-title { font-size: 12px; font-weight: 700; letter-spacing: .12em; color: var(--muted); margin: 0 0 12px 10px; text-transform: uppercase; }
+.toc a {
+  display: block; padding: 5px 10px; margin: 1px 0;
+  font-size: 13.5px; color: var(--muted);
+  border-left: 2px solid transparent; border-radius: 0 6px 6px 0;
+  transition: color .15s, background .15s, border-color .15s;
+}
+.toc a:hover { color: var(--ink); text-decoration: none; }
+.toc a.active { color: var(--accent); border-left-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+
+main { margin-left: 236px; padding: 0 30px 90px; }
+.wrap { max-width: 880px; margin: 0 auto; }
+
+.hero { padding: 68px 0 8px; }
+.eyebrow { margin: 0 0 14px; font-size: 12.5px; font-weight: 700; letter-spacing: .14em; color: var(--accent); text-transform: uppercase; }
+h1 {
+  margin: 0; font-family: "Songti SC", "Noto Serif SC", "Source Han Serif SC", Georgia, serif;
+  font-size: clamp(30px, 4.6vw, 48px); line-height: 1.22; letter-spacing: -.01em; font-weight: 700;
+}
+.lead { margin: 20px 0 0; font-size: 17.5px; line-height: 1.75; color: var(--ink-2); max-width: 710px; }
+.hero-cmd { margin-top: 22px; font: 13px/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--muted); }
+.hero-cmd b { color: var(--accent); font-weight: 600; }
+
+.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-top: 30px; }
+.stat { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 13px 16px; }
+.stat .num { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.02em; line-height: 1.3; }
+.stat .lbl { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+
+section { margin-top: 60px; scroll-margin-top: 20px; }
+h2 { display: flex; align-items: center; gap: 12px; margin: 0 0 6px; font-size: 26px; font-weight: 700; letter-spacing: -.01em; line-height: 1.35; }
+.sec-no { flex: none; font: 700 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent); background: var(--accent-soft); padding: 3px 9px; border-radius: 999px; }
+h3 { margin: 30px 0 6px; font-size: 17px; font-weight: 650; letter-spacing: -.005em; }
+p { margin: 10px 0; color: var(--ink-2); }
+p.strong, .ink { color: var(--ink); }
+ul, ol { margin: 10px 0; padding-left: 22px; color: var(--ink-2); }
+li { margin: 6px 0; }
+li::marker { color: var(--muted); }
+strong { color: var(--ink); font-weight: 650; }
+
+code.inline, p code, li code, td code, .step-desc code, .note code {
+  font: 12.5px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  background: var(--surface-2); border: 1px solid var(--line);
+  padding: 1px 6px; border-radius: 5px; color: var(--ink);
+  white-space: nowrap;
+}
+
+.note { margin: 16px 0; padding: 12px 16px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 10px 10px 0; color: var(--ink-2); font-size: 14.5px; }
+.note.warn { border-left-color: var(--amber); background: var(--amber-soft); }
+.note b { display: block; color: var(--ink); margin-bottom: 2px; font-weight: 650; }
+
+.table-wrap { margin: 16px 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 13.8px; }
+th { text-align: left; padding: 10px 14px; font-size: 12px; letter-spacing: .05em; color: var(--muted); font-weight: 650; border-bottom: 1px solid var(--line); white-space: nowrap; }
+td { padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; color: var(--ink-2); line-height: 1.65; }
+tr:last-child td { border-bottom: 0; }
+td:first-child { color: var(--ink); }
+td code { white-space: normal; }
+
+figure.code { margin: 16px 0; background: var(--code-bg); border-radius: 12px; overflow: hidden; border: 1px solid rgba(128, 160, 145, .16); }
+.code-head { padding: 8px 16px; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: #8ea99a; border-bottom: 1px solid rgba(255, 255, 255, .07); background: rgba(255, 255, 255, .025); }
+figure.code.wrap pre { white-space: pre-wrap; word-break: break-all; }
+figure.code pre { margin: 0; padding: 15px 18px; overflow-x: auto; font: 12.8px/1.68 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--code-ink); }
+figure.code code { font: inherit; }
+.k { color: #7cc4ff; }
+.s { color: #e6c07b; }
+.c { color: #6f8579; font-style: italic; }
+.n { color: #b5cea8; }
+.t { color: #4ec9b0; }
+
+.arch { display: block; width: 100%; height: auto; margin: 18px 0; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 6px 10px; }
+.arch text { fill: var(--ink); font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", sans-serif; }
+.arch .t2 { fill: var(--muted); font-size: 10.5px; }
+.arch .lbl { fill: var(--muted); font-size: 10.5px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.arch .box { fill: var(--surface-2); stroke: var(--line); }
+.arch .agent { fill: var(--accent-soft); stroke: var(--accent); }
+.arch .new { fill: var(--blue-soft); stroke: var(--blue); }
+.arch .arr { stroke: var(--muted); stroke-width: 1.4; fill: none; marker-end: url(#arr); }
+.arch .arr2 { stroke: var(--muted); stroke-width: 1.4; fill: none; marker-end: url(#arr2); }
+.arch .dash { stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 3 4; fill: none; opacity: .55; }
+
+.stepper { margin: 20px 0; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 18px 20px 20px; }
+.step-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.step-count { font: 700 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--accent); background: var(--accent-soft); padding: 3px 10px; border-radius: 999px; }
+.step-nav { display: flex; gap: 6px; }
+.step-nav button {
+  font: 500 13px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  padding: 6px 12px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--surface-2); color: var(--ink); cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.step-nav button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.step-nav button:disabled { opacity: .38; cursor: default; }
+.step-title { margin: 14px 0 3px; font-size: 16.5px; font-weight: 650; }
+.step-desc { margin: 0 0 14px; font-size: 14px; color: var(--ink-2); min-height: 3.4em; }
+.msgs { display: flex; flex-direction: column; gap: 7px; border-top: 1px dashed var(--line); padding-top: 14px; }
+.msg { display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); font-size: 13.3px; line-height: 1.6; animation: pop .22s ease; }
+@keyframes pop { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.role { flex: none; margin-top: 2px; font: 700 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; padding: 2px 7px; border-radius: 6px; letter-spacing: .03em; }
+.r-client { background: var(--blue-soft); color: var(--blue); }
+.r-acp { background: var(--purple-soft); color: var(--purple); }
+.r-core { background: var(--accent-soft); color: var(--accent); }
+.r-model { background: var(--amber-soft); color: var(--amber); }
+.msg-body { min-width: 0; flex: 1; color: var(--ink-2); white-space: pre-wrap; word-break: break-word; }
+.msg-body.json { font: 12px/1.62 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--ink); }
+
+.lesson-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin: 18px 0; }
+.lesson { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 15px 18px; }
+.lesson .no { font: 700 12px ui-monospace, monospace; color: var(--accent); margin-bottom: 4px; }
+.lesson h4 { margin: 0 0 4px; font-size: 15px; font-weight: 650; }
+.lesson p { margin: 0; font-size: 13.5px; line-height: 1.68; }
+
+.read-order { counter-reset: r; list-style: none; padding: 0; margin: 16px 0; }
+.read-order li { counter-increment: r; position: relative; padding: 10px 0 10px 46px; border-bottom: 1px dashed var(--line); font-size: 14.3px; }
+.read-order li:last-child { border-bottom: 0; }
+.read-order li::before {
+  content: counter(r); position: absolute; left: 0; top: 11px;
+  width: 26px; height: 26px; border-radius: 50%;
+  background: var(--accent-soft); color: var(--accent);
+  font: 700 12px ui-monospace, monospace;
+  display: flex; align-items: center; justify-content: center;
+}
+.read-order b { display: block; color: var(--ink); font-weight: 650; }
+
+footer { margin-top: 64px; padding-top: 22px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px 18px; justify-content: space-between; }
+
+@media (max-width: 1020px) {
+  .toc {
+    position: sticky; top: 0; z-index: 10; width: auto; height: auto;
+    display: flex; flex-wrap: wrap; gap: 2px 4px; padding: 10px 16px;
+    border-right: 0; border-bottom: 1px solid var(--line);
+    background: color-mix(in srgb, var(--bg) 92%, transparent); backdrop-filter: blur(8px);
+  }
+  .toc-title { display: none; }
+  .toc a { border-left: 0; border-radius: 999px; padding: 3px 10px; font-size: 12.5px; }
+  .toc a.active { border-left: 0; }
+  main { margin-left: 0; padding: 0 20px 70px; }
+  section { scroll-margin-top: 64px; }
+  .hero { padding-top: 40px; }
+}
+@media (max-width: 720px) {
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lesson-grid { grid-template-columns: 1fr; }
+  h2 { font-size: 22px; }
+  .step-desc { min-height: 0; }
+}
+</style>
+</head>
+<body>
+
+<aside class="toc" id="toc">
+  <div class="toc-title">ACP 改动讲解</div>
+  <a href="#idea">一句话</a>
+  <a href="#decouple">解耦边界</a>
+  <a href="#layer">协议层</a>
+  <a href="#flow">一次任务</a>
+  <a href="#pipe">底层管道</a>
+  <a href="#boundary">认知边界</a>
+  <a href="#concurrency">并发与中断</a>
+  <a href="#session">会话与重放</a>
+  <a href="#exit">结束原因与错误</a>
+  <a href="#tests">测试</a>
+  <a href="#limits">边界与未做</a>
+  <a href="#reading">读代码顺序</a>
+</aside>
+
+<main>
+<div class="wrap">
+
+  <header class="hero">
+    <p class="eyebrow">TreeAgent · dev/acp 分支</p>
+    <h1>把 agent 放进图形客户端</h1>
+    <p class="lead">主循环一行逻辑都没改。新增的 <code>internal/acp</code> 把同一个 <code>agent.Agent</code> 包成 JSON-RPC 子进程，Zed、acpx 和脚本通过它驱动；终端仍然走原来那套 Hooks。</p>
+    <p class="hero-cmd"><b>$</b> ./treeagent acp &nbsp;&nbsp;# Zed 替你启动它，不需要手动敲</p>
+    <div class="stats">
+      <div class="stat"><div class="num">776</div><div class="lbl">新增协议代码行数，不含测试</div></div>
+      <div class="stat"><div class="num">384</div><div class="lbl">新增协议测试行数</div></div>
+      <div class="stat"><div class="num">6 + 1</div><div class="lbl">客户端可调方法 + 反向请求</div></div>
+      <div class="stat"><div class="num">0</div><div class="lbl">新增依赖（没用官方 SDK）</div></div>
+    </div>
+  </header>
+
+  <!-- ============ 01 IDEA ============ -->
+  <section id="idea">
+    <h2><span class="sec-no">01</span>一句话：换了一个前端</h2>
+    <p>原来的结构是「终端界面 → <code>agent.Run</code> → 模型 / 工具 / 会话」。这次没有把 Zed 的界面逻辑塞进 <code>agent</code>，而是把它当成<b>又一个前端</b>：</p>
+
+    <svg class="arch" viewBox="0 0 800 470" role="img" aria-label="ACP 协议层与 agent 核心的解耦关系图">
+      <defs>
+        <marker id="arr" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M1 1 L9 5 L1 9" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </marker>
+      </defs>
+
+      <!-- 入口 -->
+      <rect class="box" x="20" y="16" width="130" height="42" rx="10"/>
+      <text x="85" y="42" text-anchor="middle" font-size="13" font-weight="600">Zed</text>
+
+      <rect class="box" x="170" y="16" width="150" height="42" rx="10"/>
+      <text x="245" y="42" text-anchor="middle" font-size="13" font-weight="600">acpx / 测试脚本</text>
+
+      <rect class="box" x="560" y="16" width="200" height="42" rx="10"/>
+      <text x="660" y="42" text-anchor="middle" font-size="13" font-weight="600">终端 REPL / -p</text>
+
+      <path class="arr" d="M80 58 L 130 104"/>
+      <line class="arr" x1="245" y1="58" x2="245" y2="104"/>
+      <text class="lbl" x="255" y="86">JSON-RPC · stdio</text>
+      <line class="arr" x1="660" y1="58" x2="660" y2="104"/>
+
+      <!-- 适配层 -->
+      <rect class="new" x="60" y="104" width="280" height="64" rx="10"/>
+      <text x="200" y="129" text-anchor="middle" font-size="13.5" font-weight="600">internal/acp（新增）</text>
+      <text class="t2" x="200" y="149" text-anchor="middle">JSON-RPC · 会话表 · 权限请求 · 历史重放</text>
+
+      <rect class="box" x="530" y="104" width="230" height="64" rx="10"/>
+      <text x="645" y="129" text-anchor="middle" font-size="13.5" font-weight="600">main.go 的 Hooks（原有）</text>
+      <text class="t2" x="645" y="149" text-anchor="middle">终端打印 · 逐次确认 · 退出码</text>
+
+      <line class="arr" x1="200" y1="168" x2="200" y2="228"/>
+      <text class="lbl" x="208" y="202">构造 Hooks</text>
+      <line class="arr" x1="645" y1="168" x2="645" y2="228"/>
+      <text class="lbl" x="653" y="202">构造 Hooks</text>
+
+      <!-- 核心边界 -->
+      <rect class="dash" x="16" y="196" width="768" height="262" rx="16"/>
+      <text class="lbl" x="30" y="218">原有核心 · 不认识 ACP、不认识 JSON-RPC</text>
+
+      <rect class="box" x="40" y="230" width="720" height="44" rx="10"/>
+      <text x="400" y="257" text-anchor="middle" font-size="12.5" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">Hooks 边界：OnText · OnToolCall(ToolCall) · OnToolResult(ToolCall) · Approve(ctx, ToolCall)</text>
+
+      <line class="arr" x1="400" y1="274" x2="400" y2="300"/>
+      <text class="lbl" x="408" y="291">调用</text>
+
+      <rect class="agent" x="290" y="300" width="220" height="66" rx="10"/>
+      <text x="400" y="325" text-anchor="middle" font-size="13.5" font-weight="600">agent.Run</text>
+      <text class="t2" x="400" y="345" text-anchor="middle">主循环 · 会话推进 · StopReason</text>
+
+      <path class="arr" d="M330 366 C 240 376, 170 380, 130 396"/>
+      <line class="arr" x1="400" y1="366" x2="400" y2="396"/>
+      <path class="arr" d="M470 366 C 550 376, 610 380, 650 396"/>
+
+      <rect class="box" x="36" y="396" width="180" height="44" rx="10"/>
+      <text x="126" y="423" text-anchor="middle" font-size="13" font-weight="600">llm.Client（模型接口）</text>
+
+      <rect class="box" x="300" y="396" width="170" height="44" rx="10"/>
+      <text x="385" y="423" text-anchor="middle" font-size="13" font-weight="600">tools：四个工具</text>
+
+      <rect class="box" x="560" y="396" width="190" height="44" rx="10"/>
+      <text x="655" y="423" text-anchor="middle" font-size="13" font-weight="600">session.Store → SQLite</text>
+    </svg>
+
+    <div class="note">
+      <b>依赖方向只有一个方向</b>
+      <code>agent</code> 不 import <code>acp</code>，<code>llm</code> 一行没改。只有 <code>main.go</code> 和 <code>internal/acp</code> 知道协议的存在。<code>acp</code> 另外会直接用 <code>session.Store</code> 和 <code>tools.Resolve / NeedsApproval</code>，但都是调公开方法。
+    </div>
+  </section>
+
+  <!-- ============ 02 DECOUPLE ============ -->
+  <section id="decouple">
+    <h2><span class="sec-no">02</span>解耦边界：核心只改了四处</h2>
+    <p>「尽量解耦」不是完全不碰旧代码，而是<b>只做前端需要的通用改动</b>，协议细节全部留在外面。这次对核心的改动一共四处，外加一个小修正：</p>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>改动</th><th>位置</th><th>为什么需要</th><th>算耦合 ACP 吗</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>Hooks 回调带上完整 <code>ToolCall</code></td>
+          <td><code>internal/agent</code></td>
+          <td>以前回调只有工具名和参数，现在需要 <code>call.ID</code>：权限请求、状态更新、执行结果要靠它合并成客户端里的同一行；以后多个 agent 并行也需要稳定的调用标识</td>
+          <td>否，终端也用同一套回调</td>
+        </tr>
+        <tr>
+          <td><code>Incomplete</code> 字符串改成 <code>StopReason</code> 枚举</td>
+          <td><code>internal/agent</code>、<code>main.go</code></td>
+          <td>以前只能靠一段中文判断停下的原因，脚本没法用。现在统一为 <code>end_turn</code> / <code>max_tokens</code> / <code>max_turn_requests</code> / <code>cancelled</code>，命令行映射成退出码，ACP 直接当作 <code>stopReason</code></td>
+          <td>唯一借用 ACP 词汇的地方，有意为之</td>
+        </tr>
+        <tr>
+          <td><code>Session.Lock()</code>，加 <code>ErrBusy</code> / <code>ErrNotFound</code></td>
+          <td><code>internal/session</code></td>
+          <td>Zed 和终端共用同一份数据库，两个进程不能同时续写一个会话。执行任务时用 flock 锁住会话文件，拿到锁后重新读一遍最新历史，所以可以轮流续聊</td>
+          <td>否，多入口共享所必需</td>
+        </tr>
+        <tr>
+          <td><code>tools.Resolve</code> 导出</td>
+          <td><code>internal/tools</code></td>
+          <td>协议层要把参数里的相对路径变成绝对路径，发给客户端定位和展示 diff</td>
+          <td>否，无行为变化</td>
+        </tr>
+        <tr>
+          <td>新建会话延迟落库</td>
+          <td><code>internal/session</code></td>
+          <td>客户端可能只是点开一个新会话却什么都不问，第一条消息到来才 INSERT <code>sessions</code>，不留下空记录</td>
+          <td>否，顺带修掉</td>
+        </tr>
+        <tr>
+          <td><b>没动的</b>：<code>llm</code>、工具执行逻辑、主循环顺序、四张表结构</td>
+          <td>—</td>
+          <td>协议层只在外面包一层，核心仍然是「请求模型 → 执行工具 → 回填结果」</td>
+          <td>—</td>
+        </tr>
+      </tbody>
+    </table></div>
+
+    <div class="note warn">
+      <b>为什么 <code>StopReason</code> 用 ACP 的字符串？</b>
+      结束原因是所有前端都需要的概念。与其命令行一套、协议一套、以后 harness 再来一套，不如共用同一组值：<code>agent</code> 只产出枚举，各前端自己决定怎么表达（退出码或 <code>stopReason</code>）。这是唯一有意「向 ACP 对齐」的接口。
+    </div>
+
+    <h3>为什么不把 ACP 类型直接放进 agent</h3>
+    <p>如果让 <code>agent.Hooks</code> 直接回调 <code>session/update</code> JSON，协议字段一变就要改核心，测试也得跟着带 JSON。现在 <code>agent</code> 只吐 Go 值：文字、<code>llm.ToolCall</code>、<code>tools.Result</code>、<code>StopReason</code>；怎么变成协议消息是 <code>internal/acp</code> 的事。以后加 WebSocket 前端或多 agent 调度，核心都不用再动。</p>
+  </section>
+
+  <!-- ============ 03 LAYER ============ -->
+  <section id="layer">
+    <h2><span class="sec-no">03</span>协议层：四个文件，职责分开</h2>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>文件</th><th>行数</th><th>只管什么</th></tr></thead>
+      <tbody>
+        <tr><td><code>conn.go</code></td><td>123</td><td>JSON-RPC 2.0 的「帧」：一行一条消息；区分请求 / 通知 / 回复；加锁往 stdout 写；<code>call()</code> 发反向请求并等回复</td></tr>
+        <tr><td><code>types.go</code></td><td>146</td><td>只声明 TreeAgent 用到的协议字段，形状以官方 schema 为准。不生成、不引入 SDK</td></tr>
+        <tr><td><code>convert.go</code></td><td>155</td><td>所有翻译：内容块 → 文本、工具调用 → <code>tool_call</code> / diff、结果 → <code>tool_call_update</code>、历史消息 → 重放事件</td></tr>
+        <tr><td><code>server.go</code></td><td>352</td><td>连接生命周期、方法分发、打开的会话表、后台任务、取消、权限请求；Hooks 也在这里构造</td></tr>
+        <tr><td><code>server_test.go</code></td><td>384</td><td>用管道模拟真实客户端，全程走协议，不调内部函数</td></tr>
+      </tbody>
+    </table></div>
+
+    <p><code>treeagent acp</code> 的入口在 <code>main.go</code>：它照常读配置、打开 SQLite、创建 <code>llm.Client</code>，然后把这些交给 <code>acp.Server</code>；如果参数里混了 <code>-p</code>、<code>-s</code>、<code>-C</code> 直接报用法错误，因为这些由客户端指定。</p>
+
+    <h3>协议里的方法</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>方法</th><th>形式</th><th>行为</th></tr></thead>
+      <tbody>
+        <tr><td><code>initialize</code></td><td>请求</td><td>始终回协议版本 1，声明支持 <code>loadSession</code> 和 <code>session/list</code>，不带认证方式</td></tr>
+        <tr><td><code>session/new</code></td><td>请求</td><td>校验 <code>cwd</code> 是存在的绝对路径；带 MCP 配置直接拒绝；创建内存会话并返回 ID，此时未写库</td></tr>
+        <tr><td><code>session/list</code></td><td>请求</td><td>列出已保存的会话，可按 <code>cwd</code> 过滤；同一目录的不同写法（<code>/tmp</code> 与 <code>/private/tmp</code>）用 <code>os.SameFile</code> 识别</td></tr>
+        <tr><td><code>session/load</code></td><td>请求</td><td>打开历史会话，<b>先在回复之前</b>把全部历史用 <code>session/update</code> 重放给客户端；<code>cwd</code> 必须与原会话一致，正在执行任务的会话不能重新加载</td></tr>
+        <tr><td><code>session/prompt</code></td><td>请求</td><td>校验后把任务交给后台 goroutine，任务结束才回复；同一会话同一时间只能有一个任务，不同会话可以并行</td></tr>
+        <tr><td><code>session/cancel</code></td><td>通知</td><td>没有回复；取消对应会话正在执行的任务，<code>session/prompt</code> 会以 <code>cancelled</code> 结束</td></tr>
+        <tr><td><code>session/request_permission</code></td><td>反向请求</td><td>TreeAgent 主动发给客户端：工具即将执行，带工具描述和 diff，等客户端选允许或拒绝</td></tr>
+        <tr><td><code>session/update</code></td><td>通知</td><td>TreeAgent 主动推送：文字 chunk、<code>tool_call</code>、<code>tool_call_update</code></td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="note">
+      <b>自己写协议，不引 SDK</b>
+      只用到上面这几个方法，手写约 120 行 JSON-RPC 帧代码就够了，也没有 0.x 依赖升级问题；更实际的好处是你读源码就能看清每个字节。<code>types.go</code> 只写用到的字段，协议里不认识的字段解析时自然丢弃，以后加字段不会破坏旧代码。
+    </div>
+  </section>
+
+  <!-- ============ 04 FLOW ============ -->
+  <section id="flow">
+    <h2><span class="sec-no">04</span>一次任务，从启动到结束</h2>
+    <p>以 Zed 里让 TreeAgent 改一个文件为例。左边标签表示消息的发出方：<span style="color:var(--blue);font-weight:600">ZED</span> 是客户端，<span style="color:var(--purple);font-weight:600">ACP</span> 是 <code>internal/acp</code>，<span style="color:var(--accent);font-weight:600">CORE</span> 是 agent 核心，<span style="color:var(--amber);font-weight:600">MODEL</span> 是模型流式输出。</p>
+
+    <div class="stepper" id="stepper">
+      <div class="step-top">
+        <span class="step-count" id="step-count">1 / 8</span>
+        <div class="step-nav">
+          <button id="step-prev" type="button">上一步</button>
+          <button id="step-next" type="button">下一步</button>
+          <button id="step-reset" type="button">重来</button>
+        </div>
+      </div>
+      <div class="step-title" id="step-title"></div>
+      <p class="step-desc" id="step-desc"></p>
+      <div class="msgs" id="step-msgs"></div>
+    </div>
+
+    <p>注意第 6 步和第 3 步是并行的：<code>session/prompt</code> 还没回复，TreeAgent 已经在向客户端反向发请求；客户端也还能随时发 <code>session/cancel</code>。这就是下面要讲的并发模型。</p>
+  </section>
+
+  <!-- ============ 05 PIPE ============ -->
+  <section id="pipe">
+    <h2><span class="sec-no">05</span>底层：子进程和两根管道</h2>
+    <p>上面讲的都是协议层。协议能跑起来，靠的是操作系统的一层很简单的约定。看懂这一层就够，不用继续往下挖。</p>
+
+    <svg class="arch" viewBox="0 0 800 250" role="img" aria-label="Zed 父进程与 treeagent 子进程通过两根管道通信">
+      <defs>
+        <marker id="arr2" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M1 1 L9 5 L1 9" fill="none" stroke="var(--muted)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </marker>
+      </defs>
+
+      <rect class="new" x="30" y="56" width="190" height="120" rx="10"/>
+      <text x="125" y="84" text-anchor="middle" font-size="13.5" font-weight="600">Zed（父进程）</text>
+      <text class="t2" x="125" y="110" text-anchor="middle">读 pipe A · 写 pipe B</text>
+      <text class="t2" x="125" y="132" text-anchor="middle">同时持有两端</text>
+
+      <rect class="agent" x="580" y="56" width="190" height="120" rx="10"/>
+      <text x="675" y="84" text-anchor="middle" font-size="13.5" font-weight="600">treeagent（子进程）</text>
+      <text class="t2" x="675" y="110" text-anchor="middle">写 stdout（fd 1）</text>
+      <text class="t2" x="675" y="132" text-anchor="middle">读 stdin（fd 0）</text>
+      <text class="t2" x="675" y="154" text-anchor="middle">只管自己的 0 / 1</text>
+
+      <line class="arr2" x1="580" y1="100" x2="226" y2="100"/>
+      <text x="400" y="88" text-anchor="middle" font-size="11.5">pipe A：treeagent 写 → Zed 读</text>
+
+      <line class="arr2" x1="220" y1="140" x2="574" y2="140"/>
+      <text x="400" y="162" text-anchor="middle" font-size="11.5">pipe B：Zed 写 → treeagent 读</text>
+
+      <text class="lbl" x="30" y="222">两根管道方向固定、各有一个读者；读端读到 EOF，表示所有写端都已关闭。</text>
+    </svg>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>概念</th><th>是什么</th><th>记住这几点就够</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>stdin / stdout</td>
+          <td>每个进程默认有 fd 0、1、2，分别是标准输入、标准输出、标准错误</td>
+          <td>只是三个编号约定。它们连到哪里由启动者决定：从终端启动就连终端，由 Zed 启动就连管道</td>
+        </tr>
+        <tr>
+          <td>pipe</td>
+          <td>内核维护的一根单向字节管道，有读端和写端</td>
+          <td>没数据时读阻塞，缓冲写满时写阻塞；不保留消息边界；所有写端关闭后，读端得到 EOF</td>
+        </tr>
+        <tr>
+          <td>fork / exec</td>
+          <td>父进程创建子进程，让子进程运行另一个程序</td>
+          <td>通常父进程先建两根管道，再启动子进程，把子进程的 fd 0 接到 pipe B 的读端、fd 1 接到 pipe A 的写端。Go 的 <code>os/exec</code>、Rust 的 <code>std::process</code> 都替你做好</td>
+        </tr>
+      </tbody>
+    </table></div>
+
+    <h3>「监听」只是阻塞读</h3>
+    <p>Zed 那侧示意（Rust 里的写法等价，这里用 Go 表示）：</p>
+    <figure class="code wrap">
+      <div class="code-head">Zed 侧：启动子进程并读写管道（示意）</div>
+      <pre><code>cmd := exec.Command("/path/treeagent", "acp")
+in, _ := cmd.StdinPipe()    // pipe B 的写端：Zed 写
+out, _ := cmd.StdoutPipe()  // pipe A 的读端：Zed 读
+cmd.Start()
+
+go func() {                 // 读循环：一直读，直到 EOF
+    sc := bufio.NewScanner(out)
+    for sc.Scan() { handleLine(sc.Text()) }
+}()
+
+io.WriteString(in, `{"jsonrpc":"2.0","id":1,"method":"session/prompt",...}`+"\n")</code></pre>
+    </figure>
+
+    <p>treeagent 那侧就是 <code>internal/acp</code> 的读循环：</p>
+    <figure class="code wrap">
+      <div class="code-head">treeagent 侧：读 stdin、写 stdout（示意）</div>
+      <pre><code>reader := bufio.NewReader(os.Stdin)
+for {
+    line, err := reader.ReadBytes('\n') // 没数据就阻塞在这
+    if err != nil { break }             // EOF：对面关闭了管道
+    handle(line)
+}
+os.Stdout.Write(append(jsonLine, '\n'))</code></pre>
+    </figure>
+
+    <ul>
+      <li><b>不是监听端口，也不是轮询。</b> <code>Read</code> 阻塞等内核；写端调用 <code>Write</code>，内核把字节放进管道并唤醒读端。</li>
+      <li><b>为什么按行读写。</b> 管道只是字节流，没有消息边界；ACP 规定一行一条消息，<code>\n</code> 就是应用层自己加的分界。一次 <code>Read</code> 可能只读到半条，所以要用 <code>bufio</code> 缓冲拼接。</li>
+      <li><b>为什么要求客户端持续读 stdout。</b> 管道缓冲区有限（通常几十 KB）。客户端不读，缓冲写满后 treeagent 的 <code>Write</code> 会阻塞，整个 agent 停在输出那一行。</li>
+      <li><b>退出与报错都是自然结果。</b> treeagent 退出 → pipe A 的写端关闭 → Zed 读到 EOF；Zed 退出 → treeagent 读 stdin 得到 EOF，之后再写 stdout 会收到 SIGPIPE（这就是 <code>runACP</code> 要接管 SIGPIPE 的原因）。</li>
+      <li><b>为什么两边都要有自己的读循环。</b> 通信是全双工的：treeagent 的读循环随时接收 <code>prompt</code>、<code>cancel</code> 和权限回复；Zed 的读循环随时接收事件。哪边在等别的事时不读，哪边就会卡住。</li>
+    </ul>
+  </section>
+
+  <!-- ============ 06 BOUNDARY ============ -->
+  <section id="boundary">
+    <h2><span class="sec-no">06</span>认知边界：看到哪一层就够</h2>
+    <p>往下确实还能无限细究：系统调用、内核实现、汇编、硬件。但写对代码、排掉大部分问题，不需要走到那里。按层次记住「知道什么」和「什么时候才往下看」就够了。</p>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>层</th><th>内容</th><th>建议</th></tr></thead>
+      <tbody>
+        <tr>
+          <td><b>L0 应用协议</b></td>
+          <td>ACP 消息格式、Hook 回调、<code>session/prompt</code> 语义</td>
+          <td><b>必须懂</b>，写功能和客户端都要用</td>
+        </tr>
+        <tr>
+          <td><b>L1 进程 IO 契约</b></td>
+          <td>fd 0/1/2、父子进程、两根单向管道、阻塞读、EOF、SIGPIPE、按行分帧、写锁</td>
+          <td><b>建议就停在这里。</b>能正确写客户端、看懂并发设计、排查绝大多数卡死或退出问题</td>
+        </tr>
+        <tr>
+          <td><b>L2 系统调用</b></td>
+          <td><code>pipe(2)</code>、<code>fork/execve</code>、<code>dup2</code>、<code>read/write</code> 返回值、缓冲区大小、<code>EINTR</code></td>
+          <td><b>知道它们存在即可。</b>遇到「为什么这里返回 0」「为什么卡住」「性能为什么这样」再查具体行为</td>
+        </tr>
+        <tr>
+          <td><b>L3 内核 / 硬件</b></td>
+          <td>VFS、管道缓冲实现、调度器、汇编</td>
+          <td>只需要知道「下面还有一层」，不必深究</td>
+        </tr>
+      </tbody>
+    </table></div>
+
+    <div class="note">
+      <b>一层原则</b>
+      你记住的规则如果不知道原因，就往下一层看，直到它变成「必然」，然后停。<br>
+      例：为什么 <code>Read</code> 会阻塞？管道里没有数据。为什么数据来了会醒？写端调用了 <code>write</code>。为什么 EOF？所有写端都关闭了。为什么写端会关闭？持有它的进程退出或关了 fd。到这里因果已经完整，<b>不需要</b>知道内核调度器怎么唤醒线程。
+    </div>
+
+    <h3>怎么判断「够了」</h3>
+    <p>能回答这四个问题，就可以停止：</p>
+    <ol>
+      <li>谁写、谁读？</li>
+      <li>什么时候会阻塞？</li>
+      <li>什么时候会 EOF 或报错？</li>
+      <li>一方死掉，另一方会看到什么？</li>
+    </ol>
+    <p>这四个问题都能答清楚，继续往下学不会让你写出更正确的代码。现在你能解释 <code>runACP</code> 为什么接管 SIGPIPE、为什么 <code>session/prompt</code> 要放后台 goroutine、为什么客户端必须持续读 stdout，就已经在 L1 站稳了。</p>
+  </section>
+
+  <!-- ============ 07 CONCURRENCY ============ -->
+  <section id="concurrency">
+    <h2><span class="sec-no">07</span>并发、取消与进程清理</h2>
+
+    <h3>一条连接，同时干几件事</h3>
+    <ul>
+      <li><b>读循环只有一个线程。</b> <code>Serve</code> 从 stdin 逐行读，交给 <code>handle</code>；解析 JSON、分发请求都在这里。</li>
+      <li><b><code>session/prompt</code> 不在这里干等。</b> 参数校验通过后启动 <code>s.turns.Go</code>（即 goroutine），请求的 <code>id</code> 传给后台，由它执行完再回复；否则等任务期间读循环被占住，收不到中断和权限回复。</li>
+      <li><b>每个打开的会话一个 <code>openSession</code></b>，里面只有会话本身和一个 <code>cancel</code> 函数。同一会话重复 prompt 返回 <code>-32600</code>；不同会话各自跑，互不阻塞。写 stdout 由 <code>conn.mu</code> 加锁，多条消息不会交错。</li>
+      <li><b>反向请求靠自己编号。</b> <code>conn.call</code> 生成字符串 ID（<code>"1"</code>、<code>"2"</code>…），在 <code>waiting</code> 表里注册一个 channel，然后发 <code>session/request_permission</code> 等结果。客户端回复到达时按 ID 找到 channel。等待期间如果 <code>ctx</code> 取消，直接放弃并删除登记，迟到的回复因找不到等待者而被丢弃。</li>
+    </ul>
+
+    <h3>中断和退出</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>场景</th><th>发生什么</th></tr></thead>
+      <tbody>
+        <tr><td>客户端发 <code>session/cancel</code></td><td><code>cancel()</code> 取消任务 ctx；<code>agent.Run</code> 把用户中断当作正常结果，返回 <code>Stop = cancelled</code>，期间没执行的工具补一条失败结果保持历史完整；<code>session/prompt</code> 回复 <code>cancelled</code>。之后同一会话可以继续发新任务</td></tr>
+        <tr><td>等待权限时取消</td><td><code>conn.call</code> 随 ctx 返回，<code>Approve</code> 得到 false 算拒绝；迟到的 <code>allow</code> 回复被丢弃；任务仍以 <code>cancelled</code> 结束</td></tr>
+        <tr><td>客户端关闭 stdin</td><td>读循环收到 EOF，<code>Serve</code> 取消所有任务，并等 <code>turns.Wait()</code> 收尾后才返回，不会半路退出</td></tr>
+        <tr><td>Zed 发 SIGTERM / Ctrl-C</td><td><code>runACP</code> 用 <code>signal.NotifyContext</code> 捕获，走同一套取消流程；bash 工具会杀掉整个进程组，子进程不残留</td></tr>
+        <tr><td>客户端崩溃 / 管道关闭</td><td>TreeAgent 写 stdout 触发 SIGPIPE。这里接管 SIGPIPE 而不是忽略它——<code>signal.Ignore</code> 会被子进程继承，那样 <code>bash</code> 启动的程序就杀不掉了。接管后写失败被忽略，读取端随后 EOF，照常清理</td></tr>
+      </tbody>
+    </table></div>
+
+    <h3>权限判断只在一处</h3>
+    <p>哪些工具需要确认沿用原来的 <code>tools.NeedsApproval</code>：<code>read</code> 不需要，<code>write</code>、<code>edit</code>、<code>bash</code> 需要（<code>-y</code> 时全部跳过）。协议层 <code>askPermission</code> 的判定非常保守：<b>只有回复 <code>outcome:"selected"</code> 且 <code>optionId:"allow"</code> 才算允许</b>；拒绝选项、<code>cancelled</code>、未知选项、格式错误、等待期间被取消或连接断开，一律按拒绝处理。</p>
+  </section>
+
+  <!-- ============ 08 SESSION ============ -->
+  <section id="session">
+    <h2><span class="sec-no">08</span>会话、重放与共用数据库</h2>
+    <p>客户端<b>不直接读 SQLite</b>，否则改表结构就会弄坏客户端。历史会话也走协议：<code>session/list</code> 给列表，<code>session/load</code> 给内容。</p>
+
+    <h3>load 为什么要先重放</h3>
+    <p><code>session/load</code> 的回复到达时，客户端需要已经拥有整段对话。所以 <code>loadSession</code> 先把历史逐条转成 <code>session/update</code> 发出去，再回复空结果。<code>replay()</code> 从 <code>messages</code> 表还原视角：</p>
+    <ul>
+      <li><code>user</code> 消息 → <code>user_message_chunk</code></li>
+      <li><code>assistant</code> 的文字 → <code>agent_message_chunk</code></li>
+      <li>assistant 的每个 tool call → 一条 <code>tool_call</code>，状态取自对应的 <code>tool</code> 消息：有结果算 <code>completed</code>，输出以 <code>ERROR: </code> 开头的算 <code>failed</code>，找不到结果的（崩溃留下）也算 <code>failed</code></li>
+    </ul>
+
+    <div class="note warn">
+      <b>重放还原不了的部分</b>
+      <code>write</code> 没有 diff：覆盖前的旧文件内容当时就没有保存，只在执行前从磁盘现读了一次。所以重放只给 <code>rawInput</code>。另外重放事件不带「当时是否弹过权限框」，因为那不属于会话历史。这是有意的取舍——数据库存的是模型需要的上下文，不是 UI 录像。
+    </div>
+
+    <h3>和终端共用同一份会话</h3>
+    <ul>
+      <li>锁是 <code>~/.treeagent/locks/&lt;会话 ID&gt;</code> 一个空文件，<code>flock</code> 非阻塞加锁，<b>只在执行任务期间持有</b>，任务结束就释放；进程崩溃时操作系统自动释放。</li>
+      <li>加锁后如果会话已落库，会重新 <code>Load</code> 一遍，所以命令行刚写完的消息，Zed 下一轮任务能看到；反过来也一样。</li>
+      <li>另一边正在执行任务时发任务，得到 <code>ErrBusy</code> → <code>-32600</code>；等它结束即可。</li>
+      <li>已经打开的 Zed 界面不会自动出现终端里新增的消息，需要重新 <code>session/load</code>。</li>
+      <li>标题在第一次 <code>prompt</code> 时用任务文本生成（截 60 字符），<code>session/new</code> 时还不知道任务是什么。</li>
+    </ul>
+
+    <h3>工具调用在协议里的状态</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>工具</th><th><code>kind</code></th><th><code>title</code></th><th><code>content</code></th></tr></thead>
+      <tbody>
+        <tr><td><code>read</code></td><td><code>read</code></td><td><code>read</code> 加路径</td><td>执行完是文件内容</td></tr>
+        <tr><td><code>write</code></td><td><code>edit</code></td><td><code>write</code> 加路径</td><td>确认前是 diff（旧内容从磁盘读，新文件没有 <code>oldText</code>）；成功后不带 <code>content</code>，客户端保留 diff 显示</td></tr>
+        <tr><td><code>edit</code></td><td><code>edit</code></td><td><code>edit</code> 加路径</td><td>diff 只含被替换片段；成功后同样不带 <code>content</code></td></tr>
+        <tr><td><code>bash</code></td><td><code>execute</code></td><td>完整命令</td><td>退出码和输出。退出码非零不算 <code>failed</code>，那是给模型判断的信息</td></tr>
+      </tbody>
+    </table></div>
+    <p><code>tool_call_update</code> 只带变化的字段；带 <code>content</code> 时整体替换之前的，不带则保持不变。失败时一定会带输出文本并把状态改成 <code>failed</code>。</p>
+  </section>
+
+  <!-- ============ 09 EXIT ============ -->
+  <section id="exit">
+    <h2><span class="sec-no">09</span>结束原因、错误码与退出码</h2>
+    <p>核心产出的 <code>StopReason</code> 只有四个值。ACP 把它们原样放进 <code>stopReason</code>，命令行则翻译成退出码：</p>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>情况</th><th><code>session/prompt</code> 的回复</th><th><code>-p</code> 退出码</th></tr></thead>
+      <tbody>
+        <tr><td>模型正常答完</td><td><code>end_turn</code></td><td>0</td></tr>
+        <tr><td>故障，如模型接口报错</td><td>JSON-RPC <code>error</code>（<code>-32603</code>）</td><td>1</td></tr>
+        <tr><td>参数或配置错误</td><td>JSON-RPC <code>error</code>，或进程启动时直接退出</td><td>2</td></tr>
+        <tr><td>模型请求次数达到 <code>-max-steps</code></td><td><code>max_turn_requests</code></td><td>3</td></tr>
+        <tr><td>回答达到长度上限被截断</td><td><code>max_tokens</code></td><td>4</td></tr>
+        <tr><td>用户中断</td><td><code>cancelled</code></td><td>130（128 + SIGINT）</td></tr>
+      </tbody>
+    </table></div>
+
+    <div class="note">
+      <b>为什么「中断」和「步数用完」不算错误</b>
+      它们是任务被约束停下的正常结局，模型没坏、连接没坏，脚本应该能从 <code>stopReason</code> 或退出码区分；<code>error</code> 只留给真正的故障。这样以后做评测或 harness 时，才能把「没做对」和「跑不起来」分开统计。ACP 的 <code>promptResult</code> 里还有 <code>_meta.treeagent</code>，带步数、工具调用数和 token 数——<code>_meta</code> 是协议留给实现的扩展位。
+    </div>
+
+    <h3>JSON-RPC 错误码</h3>
+    <div class="table-wrap"><table>
+      <thead><tr><th>代码</th><th>含义</th></tr></thead>
+      <tbody>
+        <tr><td><code>-32700</code></td><td>不是合法 JSON</td></tr>
+        <tr><td><code>-32600</code></td><td>请求状态不对：会话正在执行任务、任务未结束不能 load 等</td></tr>
+        <tr><td><code>-32601</code></td><td>不支持的方法</td></tr>
+        <tr><td><code>-32602</code></td><td>参数有误：目录不是绝对路径、目录不存在、空任务、不支持的内容类型、带 MCP 配置等</td></tr>
+        <tr><td><code>-32603</code></td><td>执行失败，如模型接口报错、数据库出错</td></tr>
+        <tr><td><code>-32002</code></td><td>会话不存在，或没有先 <code>new</code> / <code>load</code> 打开</td></tr>
+      </tbody>
+    </table></div>
+  </section>
+
+  <!-- ============ 10 TESTS ============ -->
+  <section id="tests">
+    <h2><span class="sec-no">10</span>怎么测的</h2>
+    <p>协议测试不调 <code>Server</code> 的内部函数，而是用一根 <code>io.Pipe</code> 当「客户端」：只发 JSON 字符串、只读 JSON 字符串，跟真实的 Zed 走同一条路径。模型用 <code>scripted</code> 假客户端离线回放，所以整套测试不联网、结果确定，还能开竞态检测（<code>-race</code>）。</p>
+
+    <div class="table-wrap"><table>
+      <thead><tr><th>测试覆盖的行为</th></tr></thead>
+      <tbody>
+        <tr><td><code>initialize</code> 支持字符串类型的请求 ID，版本始终回 1</td></tr>
+        <tr><td>写文件：确认前在权限请求里就能看到完整 diff，文件此时未变；允许后才写；任务结束能正常回复；换进程重新 <code>session/load</code> 重放的历史一致</td></tr>
+        <tr><td>只有明确 <code>allow</code> 才执行：拒绝选项、未知选项、<code>cancelled</code>、格式错误都不执行</td></tr>
+        <tr><td>取消：等待权限时也能取消并回 <code>cancelled</code>；迟到的权限回复无影响；取消后同一会话能继续</td></tr>
+        <tr><td>同一会话任务中再发 prompt 被拒（<code>-32600</code>）</td></tr>
+        <tr><td>客户端退出时，正在执行的 <code>bash</code> 命令被中止，不留子进程</td></tr>
+        <tr><td>模型接口故障是 JSON-RPC error 而不是 <code>stopReason</code>；步数用完是 <code>max_turn_requests</code></td></tr>
+        <tr><td>非法参数、未知方法、未知通知、坏 JSON 后连接仍可继续使用</td></tr>
+        <tr><td><code>resource_link</code> 的 <code>file://</code> URI 正确解码成本地路径并保留行号</td></tr>
+      </tbody>
+    </table></div>
+
+    <p>测试之外还做过三件事验收，脚本是一次性的，没进仓库：</p>
+    <ul>
+      <li><b>官方 schema 校验</b>：接真模型跑一整轮，把 TreeAgent 发出的 150 条消息逐条对照 ACP 官方 <code>schema.json</code>，全部通过。</li>
+      <li><b>第三方客户端验收</b>：用 acpx 0.27.4 当客户端，让它改一个 Go 文件并运行命令；再测拒绝权限时文件没有被改。</li>
+      <li><b>进程清理</b>：任务执行中分别给 TreeAgent 发 SIGTERM、关闭客户端管道，确认没有残留的 <code>sleep</code> 子进程。</li>
+    </ul>
+  </section>
+
+  <!-- ============ 11 LIMITS ============ -->
+  <section id="limits">
+    <h2><span class="sec-no">11</span>边界与还没做的</h2>
+    <ul>
+      <li><b>不支持 MCP。</b> ACP 规定 agent 必须支持 stdio 方式的 MCP，所以严格说这一版不算完全合规。客户端传来 MCP 配置时 <code>session/new</code> 会明确返回错误，而不是悄悄忽略——Zed 会把自身的 MCP 配置转发过来，静默忽略会让用户以为 MCP 工具可用。</li>
+      <li><b>输入类型只有 text 和 resource_link。</b> 图片、音频会返回参数错误。</li>
+      <li><b>权限只有「允许一次 / 拒绝一次」</b>，没有「始终允许」。<code>-y</code> 可以整体跳过确认。</li>
+      <li><b>没有子 agent、上下文压缩的事件</b>。以后加 swarm 时，协议事件已经带 <code>sessionId</code>，Hooks 也已经拿到带 ID 的调用，但多 agent 的标识还需要扩展。</li>
+      <li><b>图形客户端只实测了 Zed 1.33</b>；GoLand 的接入配置按官方文档写了，本机版本太低没测。</li>
+      <li><b>代码还在 <code>dev/acp</code> 分支，未提交。</b> 协议说明在 <code>docs/protocol.md</code>，面向写客户端的人；旧的项目讲解页还没同步这次的改动。</li>
+    </ul>
+  </section>
+
+  <!-- ============ 12 READING ============ -->
+  <section id="reading">
+    <h2><span class="sec-no">12</span>想读懂，按这个顺序看</h2>
+    <ol class="read-order">
+      <li><b>docs/protocol.md</b>先用五分钟看一遍消息长什么样，重点看「一次完整的交互」。</li>
+      <li><b>internal/acp/types.go</b>数据结构最简单，对照协议消息理解每个字段。</li>
+      <li><b>internal/acp/conn.go</b>看一行一条的帧怎么写、反向请求怎么等回复，这是整个协议层的地基。</li>
+      <li><b>internal/acp/server.go</b>顺着 <code>Serve → handle → prompt → hooks</code> 读一遍，把并发和取消想明白。</li>
+      <li><b>internal/acp/convert.go</b>翻译细节都在这里，特别是 diff 什么时候有、<code>outcome</code> 什么时候带 content、<code>replay</code> 怎么还原历史。</li>
+      <li><b>internal/acp/server_test.go</b>当行为清单看，比文档更精确。</li>
+      <li><b>internal/agent/agent.go</b>最后回来看 diff：只是 Hooks 参数、StopReason 和锁，主循环没有变。</li>
+    </ol>
+  </section>
+
+  <footer>
+    <span>TreeAgent · ACP 改动讲解</span>
+    <span><a href="protocol.md">protocol.md</a> · <a href="agent-loop.html">基础讲解</a></span>
+  </footer>
+
+</div>
+</main>
+
+<script>
+(function () {
+  var steps = [
+    {
+      title: '启动，握手',
+      desc: 'Zed 按 settings.json 启动 `treeagent acp`，发出 `initialize`。在这之前 main.go 已经读好配置、打开 SQLite、建好模型客户端，把它们交给 acp.Server。',
+      msgs: [
+        { role: 'client', json: true, text: '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}' },
+        { role: 'acp', json: true, text: '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}}}}' }
+      ]
+    },
+    {
+      title: '新建会话',
+      desc: '`session/new` 只需要工作目录和 MCP 配置。TreeAgent 把 `cwd` 写进 system prompt，创建后不能换；这时还没有写数据库——第一条消息到来才落盘。',
+      msgs: [
+        { role: 'client', json: true, text: '{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work/demo","mcpServers":[]}}' },
+        { role: 'acp', json: true, text: '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"6ec4042e"}}' }
+      ]
+    },
+    {
+      title: '发出任务，读循环立刻自由',
+      desc: '`session/prompt` 校验参数后把 agent.Run 放进后台 goroutine，这个请求的回复交给后台。读循环马上回去读下一行，才能接住中断和权限回复。',
+      msgs: [
+        { role: 'client', json: true, text: '{"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"6ec4042e","prompt":[{"type":"text","text":"修好 avg.go，别改测试"}]}}' },
+        { role: 'core', text: '后台启动 agent.Run；id=3 的回复要等任务结束。' }
+      ]
+    },
+    {
+      title: '模型输出文字',
+      desc: '主循环调 `llm.Client` 流式对话，每来一段文本触发 `Hooks.OnText`，协议层把它包成一条 `agent_message_chunk` 通知。',
+      msgs: [
+        { role: 'model', text: '先跑一下测试看看。' },
+        { role: 'acp', json: true, text: '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"6ec4042e","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"先跑一下测试看看。"}}}}' }
+      ]
+    },
+    {
+      title: '工具调用待确认，带出 diff',
+      desc: '模型想调 `write`。`Hooks.OnToolCall` 收到完整 ToolCall（含 ID），协议层翻成 `tool_call`，状态 `pending`。`write` 在确认前就从磁盘读出旧内容，一并发出 diff；此时文件还没动。',
+      msgs: [
+        { role: 'core', text: 'OnToolCall(ToolCall{ID:"call_1", Name:"write", Path:"a.txt"})' },
+        { role: 'acp', json: true, text: '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"6ec4042e","update":{"sessionUpdate":"tool_call","toolCallId":"call_1","title":"write a.txt","kind":"edit","status":"pending","content":[{"type":"diff","path":"/work/demo/a.txt","oldText":"旧","newText":"新"}]}}}' }
+      ]
+    },
+    {
+      title: '反向请求权限',
+      desc: 'agent 调 `Hooks.Approve`，协议层向客户端发 `session/request_permission`。这是 TreeAgent 主动发起的请求，`id` 自己编号，和客户端的 id 互不相关。`conn.call` 在这里等回复；取消、断线或任何异常回答都算拒绝。',
+      msgs: [
+        { role: 'acp', json: true, text: '{"jsonrpc":"2.0","id":"1","method":"session/request_permission","params":{"sessionId":"6ec4042e","toolCall":{"toolCallId":"call_1","title":"write a.txt","kind":"edit","content":[{"type":"diff","path":"/work/demo/a.txt","oldText":"旧","newText":"新"}]},"options":[{"optionId":"allow","name":"允许","kind":"allow_once"},{"optionId":"reject","name":"拒绝","kind":"reject_once"}]}}' },
+        { role: 'client', json: true, text: '{"jsonrpc":"2.0","id":"1","result":{"outcome":{"outcome":"selected","optionId":"allow"}}}' }
+      ]
+    },
+    {
+      title: '执行，回填结果',
+      desc: '只有明确选 `allow` 才执行。Approve 返回 true，先发 `in_progress`；`tools.Execute` 写文件，再触发 `OnToolResult` 发 `completed`。`edit` / `write` 成功时不带 `content`，客户端保留 diff 显示；失败才换成输出文本并标 `failed`。',
+      msgs: [
+        { role: 'acp', json: true, text: '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"6ec4042e","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"in_progress"}}}' },
+        { role: 'core', text: 'tools.Execute 写入 a.txt，耗时 812ms' },
+        { role: 'acp', json: true, text: '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"6ec4042e","update":{"sessionUpdate":"tool_call_update","toolCallId":"call_1","status":"completed"}}}' }
+      ]
+    },
+    {
+      title: '任务结束',
+      desc: '模型不再调工具，循环停下，`Outcome.Stop` 是 `end_turn`。后台这时才回复最初的 `session/prompt`；`_meta.treeagent` 是 TreeAgent 在协议预留的扩展位里附带的统计。',
+      msgs: [
+        { role: 'model', text: '已修复并验证。' },
+        { role: 'acp', json: true, text: '{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","_meta":{"treeagent":{"steps":3,"toolCalls":2,"tokens":5120}}}}' }
+      ]
+    }
+  ];
+
+  var cur = 0;
+  var elCount = document.getElementById('step-count');
+  var elTitle = document.getElementById('step-title');
+  var elDesc = document.getElementById('step-desc');
+  var elMsgs = document.getElementById('step-msgs');
+  var btnPrev = document.getElementById('step-prev');
+  var btnNext = document.getElementById('step-next');
+  var btnReset = document.getElementById('step-reset');
+
+  var ROLE = { client: 'ZED', acp: 'ACP', core: 'CORE', model: 'MODEL' };
+  var ROLE_CLASS = { client: 'r-client', acp: 'r-acp', core: 'r-core', model: 'r-model' };
+
+  function esc(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function renderStep() {
+    var st = steps[cur];
+    elCount.textContent = (cur + 1) + ' / ' + steps.length;
+    elTitle.textContent = st.title;
+    elDesc.innerHTML = st.desc.replace(/`([^`]+)`/g, '<code>$1</code>');
+    var html = '';
+    for (var j = 0; j < st.msgs.length; j++) {
+      var m = st.msgs[j];
+      html += '<div class="msg">' +
+        '<span class="role ' + ROLE_CLASS[m.role] + '">' + ROLE[m.role] + '</span>' +
+        '<div class="msg-body' + (m.json ? ' json' : '') + '">' + esc(m.text || '') + '</div></div>';
+    }
+    elMsgs.innerHTML = html;
+    btnPrev.disabled = cur === 0;
+    btnNext.disabled = cur === steps.length - 1;
+  }
+
+  btnPrev.addEventListener('click', function () { if (cur > 0) { cur--; renderStep(); } });
+  btnNext.addEventListener('click', function () { if (cur < steps.length - 1) { cur++; renderStep(); } });
+  btnReset.addEventListener('click', function () { cur = 0; renderStep(); });
+  renderStep();
+
+  // ---- 目录高亮（滚动定位） ----
+  var tocLinks = Array.prototype.slice.call(document.querySelectorAll('.toc a'));
+  var targets = tocLinks.map(function (a) { return document.getElementById(a.getAttribute('href').slice(1)); });
+  var ticking = false;
+
+  function updateToc() {
+    ticking = false;
+    var y = window.scrollY + 120;
+    var idx = 0;
+    for (var k = 0; k < targets.length; k++) {
+      if (targets[k] && targets[k].offsetTop <= y) idx = k;
+    }
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4) {
+      idx = targets.length - 1;
+    }
+    for (var n = 0; n < tocLinks.length; n++) {
+      tocLinks[n].classList.toggle('active', n === idx);
+    }
+  }
+  window.addEventListener('scroll', function () {
+    if (!ticking) { ticking = true; window.requestAnimationFrame(updateToc); }
+  }, { passive: true });
+  window.addEventListener('resize', updateToc);
+  updateToc();
+})();
+</script>
+</body>
+</html>
