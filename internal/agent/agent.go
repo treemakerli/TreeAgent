@@ -40,7 +40,12 @@ const (
 
 type Outcome struct {
 	Steps, ToolCalls, Tokens int
-	Stop                     StopReason // Run 返回 error 时为空
+	// 以下按步累加。Tokens 是输入加输出的总和，与接口返回的 total_tokens 一致。
+	PromptTokens     int
+	CompletionTokens int
+	CacheHitTokens   int        // 输入中命中缓存的部分
+	CacheMissTokens  int        // 输入中未命中缓存的部分
+	Stop             StopReason // Run 返回 error 时为空
 }
 
 // Run 执行一个任务。用户中断是正常结果，不是 error；error 只表示出了故障。
@@ -77,6 +82,10 @@ func (a *Agent) Run(ctx context.Context, s *session.Session, prompt string) (Out
 		}
 		latency := time.Since(started)
 		out.Tokens += resp.Usage.TotalTokens
+		out.PromptTokens += resp.Usage.PromptTokens
+		out.CompletionTokens += resp.Usage.CompletionTokens
+		out.CacheHitTokens += resp.Usage.CachedPromptTokens()
+		out.CacheMissTokens += resp.Usage.UncachedPromptTokens()
 
 		// 2. 先保存模型消息，再执行工具。
 		calls := resp.Message.ToolCalls

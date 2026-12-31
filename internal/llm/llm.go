@@ -47,6 +47,39 @@ type Usage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	TotalTokens      int `json:"total_tokens"`
+	// 以下字段各家接口命名不同，可能缺失。读取请用 CachedPromptTokens 和 UncachedPromptTokens。
+	PromptCacheHitTokens  int                  `json:"prompt_cache_hit_tokens"`  // DeepSeek
+	PromptCacheMissTokens int                  `json:"prompt_cache_miss_tokens"` // DeepSeek
+	PromptTokensDetails   *PromptTokensDetails `json:"prompt_tokens_details"`    // OpenAI 等
+}
+
+type PromptTokensDetails struct {
+	CachedTokens int `json:"cached_tokens"`
+}
+
+// CachedPromptTokens 返回输入 token 中命中缓存的部分。
+// 优先用 DeepSeek 直接给出的 prompt_cache_hit_tokens，其次是 OpenAI 的
+// prompt_tokens_details.cached_tokens。顶层的 cached_tokens 实测恒为 0，不用。
+func (u Usage) CachedPromptTokens() int {
+	if u.PromptCacheHitTokens > 0 {
+		return u.PromptCacheHitTokens
+	}
+	if u.PromptTokensDetails != nil && u.PromptTokensDetails.CachedTokens > 0 {
+		return u.PromptTokensDetails.CachedTokens
+	}
+	return 0
+}
+
+// UncachedPromptTokens 返回输入 token 中未命中缓存的部分。
+// 接口直接给出 prompt_cache_miss_tokens 时用它，否则用输入总数减去命中数。
+func (u Usage) UncachedPromptTokens() int {
+	if u.PromptCacheMissTokens > 0 {
+		return u.PromptCacheMissTokens
+	}
+	if miss := u.PromptTokens - u.CachedPromptTokens(); miss > 0 {
+		return miss
+	}
+	return 0
 }
 
 type Response struct {

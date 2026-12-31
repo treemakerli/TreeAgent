@@ -17,6 +17,7 @@ type scripted struct {
 	replies  []llm.Message
 	requests []llm.Request
 	finish   string
+	usage    []llm.Usage // 为空或超出长度时每轮固定 10 tokens
 }
 
 func (c *scripted) Chat(_ context.Context, req llm.Request, _ func(string)) (llm.Response, error) {
@@ -24,7 +25,11 @@ func (c *scripted) Chat(_ context.Context, req llm.Request, _ func(string)) (llm
 	if len(c.requests) > len(c.replies) {
 		return llm.Response{}, errors.New("脚本已用完")
 	}
-	return llm.Response{Message: c.replies[len(c.requests)-1], FinishReason: c.finish, Usage: llm.Usage{TotalTokens: 10}}, nil
+	usage := llm.Usage{TotalTokens: 10}
+	if i := len(c.requests) - 1; i < len(c.usage) {
+		usage = c.usage[i]
+	}
+	return llm.Response{Message: c.replies[len(c.requests)-1], FinishReason: c.finish, Usage: usage}, nil
 }
 
 func call(id, name, args string) llm.ToolCall {
@@ -102,6 +107,32 @@ func TestInvalidArgsDoNotPoisonHistory(t *testing.T) {
 	}
 	if !strings.Contains(s.Messages[2].Content, "not valid JSON") {
 		t.Fatalf("%q", s.Messages[2].Content)
+	}
+}
+
+func TestUsageAccumulatesAcrossSteps(t *testing.T) {
+	s := newSession(t)
+	c := &scripted{
+		replies: []llm.Message{
+			assistant("", call("r", "read", `{"path":"."}`)),
+			assistant("完成"),
+		},
+		usage: []llm.Usage{
+			{PromptTokens: 100, CompletionTokens: 10, TotalTokens: 110, PromptCacheHitTokens: 0, PromptCacheMissTokens: 100},
+			{PromptTokens: 200, CompletionTokens: 20, TotalTokens: 220, PromptCacheHitTokens: 128, PromptTokensDetails: &llm.PromptTokensDetails{CachedTokens: 128}},
+		},
+	}
+	out, err := (&Agent{Client: c, MaxSteps: 5}).Run(context.Background(), s, "go")
+	if err != nil || out.Stop != EndTurn {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	want := Outcome{
+		Steps: 2, ToolCalls: 1, Tokens: 330,
+		PromptTokens: 300, CompletionTokens: 30, CacheHitTokens: 128, CacheMissTokens: 172,
+		Stop: EndTurn,
+	}
+	if out != want {
+		t.Fatalf("out = %+v，期望 %+v", out, want)
 	}
 }
 

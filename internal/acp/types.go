@@ -72,10 +72,15 @@ type promptMeta struct {
 	Stats turnStats `json:"treeagent"`
 }
 
+// turnStats 是任务结束时的统计。已有字段不改名不删，新字段只增，客户端不认识可以忽略。
 type turnStats struct {
-	Steps     int `json:"steps"`
-	ToolCalls int `json:"toolCalls"`
-	Tokens    int `json:"tokens"`
+	Steps            int `json:"steps"`
+	ToolCalls        int `json:"toolCalls"`
+	Tokens           int `json:"tokens"`
+	PromptTokens     int `json:"promptTokens"`
+	CompletionTokens int `json:"completionTokens"`
+	CacheHitTokens   int `json:"cacheHitTokens"`  // 输入中命中缓存的部分
+	CacheMissTokens  int `json:"cacheMissTokens"` // 输入中未命中缓存的部分
 }
 
 type cancelParams struct {

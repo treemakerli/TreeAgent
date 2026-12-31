@@ -49,7 +49,7 @@ UTF-8，一行一条 [JSON-RPC 2.0](https://www.jsonrpc.org/specification) 消�
 ← ...tool_call_update，status 变为 in_progress
 ← ...tool_call_update，status 变为 completed，content 是命令输出
 ← ...agent_message_chunk，模型的总结
-← {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","_meta":{"treeagent":{"steps":2,"toolCalls":1,"tokens":2310}}}}
+← {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","_meta":{"treeagent":{"steps":2,"toolCalls":1,"tokens":2310,"promptTokens":2250,"completionTokens":60,"cacheHitTokens":1024,"cacheMissTokens":1226}}}}
 ```
 
 ## 客户端可以调用的方法
@@ -102,7 +102,7 @@ UTF-8，一行一条 [JSON-RPC 2.0](https://www.jsonrpc.org/specification) 消�
 
 退出码 0 只表示 agent 正常结束，不代表任务做对了。
 
-`_meta.treeagent` 是 TreeAgent 自己加的统计：请求模型的次数、工具调用次数、token 数。
+`_meta.treeagent` 是 TreeAgent 自己加的统计：请求模型的次数 `steps`、工具调用次数 `toolCalls`、token 总数 `tokens`，以及按每次请求累加的输入 `promptTokens`、输出 `completionTokens` 和输入中命中/未命中缓存的 `cacheHitTokens`、`cacheMissTokens`。接口不返回缓存字段时命中数为 0，未命中数等于输入数；命中率用 `cacheHitTokens / (cacheHitTokens + cacheMissTokens)` 计算。以后新增字段不会删改已有字段，客户端应忽略不认识的字段。
 
 错误码：
 

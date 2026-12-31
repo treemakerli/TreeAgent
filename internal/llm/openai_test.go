@@ -90,6 +90,61 @@ func TestChatRejectsTruncatedStream(t *testing.T) {
 	}
 }
 
+func TestChatParsesCacheUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		usage         string
+		hit, miss     int
+		total, prompt int
+		completion    int
+	}{
+		{
+			name:  "DeepSeek 直接给出命中与未命中",
+			usage: `{"prompt_tokens":1083,"completion_tokens":8,"total_tokens":1091,"prompt_cache_hit_tokens":896,"prompt_cache_miss_tokens":187,"prompt_tokens_details":{"cached_tokens":896}}`,
+			hit:   896, miss: 187, total: 1091, prompt: 1083, completion: 8,
+		},
+		{
+			name:  "只有 OpenAI 的 prompt_tokens_details，未命中数由输入总数推算",
+			usage: `{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105,"prompt_tokens_details":{"cached_tokens":64}}`,
+			hit:   64, miss: 36, total: 105, prompt: 100, completion: 5,
+		},
+		{
+			name:  "接口不返回缓存字段",
+			usage: `{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}`,
+			hit:   0, miss: 10, total: 12, prompt: 10, completion: 2,
+		},
+		{
+			name:  "顶层 cached_tokens 恒为 0，不能当命中数",
+			usage: `{"prompt_tokens":100,"completion_tokens":5,"total_tokens":105,"cached_tokens":80}`,
+			hit:   0, miss: 100, total: 105, prompt: 100, completion: 5,
+		},
+		{
+			name:  "命中数为 0 时仍取 prompt_tokens_details",
+			usage: `{"prompt_tokens":50,"completion_tokens":1,"total_tokens":51,"prompt_cache_hit_tokens":0,"prompt_cache_miss_tokens":0,"prompt_tokens_details":{"cached_tokens":32}}`,
+			hit:   32, miss: 18, total: 51, prompt: 50, completion: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":null}\n\n")
+				fmt.Fprintf(w, "data: {\"choices\":[],\"usage\":%s}\n\n", tc.usage)
+				io.WriteString(w, "data: [DONE]\n\n")
+			})
+			got, err := c.Chat(context.Background(), Request{Model: "m"}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			u := got.Usage
+			if u.PromptTokens != tc.prompt || u.CompletionTokens != tc.completion || u.TotalTokens != tc.total {
+				t.Fatalf("token 数错误: %+v", u)
+			}
+			if u.CachedPromptTokens() != tc.hit || u.UncachedPromptTokens() != tc.miss {
+				t.Fatalf("缓存命中/未命中 = %d/%d，期望 %d/%d", u.CachedPromptTokens(), u.UncachedPromptTokens(), tc.hit, tc.miss)
+			}
+		})
+	}
+}
+
 func TestChatIdleTimeout(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.(http.Flusher).Flush()

@@ -63,7 +63,47 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("初始化数据库 %s 失败: %w", path, err)
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("升级数据库 %s 失败: %w", path, err)
+	}
 	return &Store{db: db, locks: locks}, nil
+}
+
+// migrate 给旧版数据库里已有的表补上后来增加的列。
+// CREATE TABLE IF NOT EXISTS 不会改动已有的表；SQLite 的 ADD COLUMN 又没有 IF NOT EXISTS。
+func migrate(db *sql.DB) error {
+	rows, err := db.Query("PRAGMA table_info(api_turns)")
+	if err != nil {
+		return err
+	}
+	have := map[string]bool{}
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		have[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, col := range []string{"cache_hit_tokens", "cache_miss_tokens"} {
+		if have[col] {
+			continue
+		}
+		if _, err := db.Exec("ALTER TABLE api_turns ADD COLUMN " + col + " INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (st *Store) Close() error { return st.db.Close() }
@@ -206,10 +246,12 @@ func (s *Session) AppendReply(m llm.Message, t Turn) error {
 	return s.save(m, func(tx *sql.Tx, messageID int64) error {
 		_, err := tx.Exec(`
 			INSERT INTO api_turns (session_id, message_id, prompt_tokens, completion_tokens,
-			                       total_tokens, latency_ms, finish_reason, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			                       total_tokens, cache_hit_tokens, cache_miss_tokens,
+			                       latency_ms, finish_reason, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			s.Meta.ID, messageID, t.Usage.PromptTokens, t.Usage.CompletionTokens,
-			t.Usage.TotalTokens, t.Latency.Milliseconds(), t.FinishReason, now())
+			t.Usage.TotalTokens, t.Usage.CachedPromptTokens(), t.Usage.UncachedPromptTokens(),
+			t.Latency.Milliseconds(), t.FinishReason, now())
 		return err
 	})
 }
