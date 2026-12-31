@@ -74,6 +74,7 @@ type promptMeta struct {
 
 // turnStats 是任务结束时的统计。已有字段不改名不删，新字段只增，客户端不认识可以忽略。
 type turnStats struct {
+	TraceID          string  `json:"traceId"` // 本次任务的 trace，32 位十六进制，对应 runs 表主键
 	Steps            int     `json:"steps"`
 	ToolCalls        int     `json:"toolCalls"`
 	Tokens           int     `json:"tokens"`

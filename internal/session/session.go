@@ -63,72 +63,25 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("初始化数据库 %s 失败: %w", path, err)
 	}
-	if err := migrate(db); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("升级数据库 %s 失败: %w", path, err)
-	}
 	return &Store{db: db, locks: locks}, nil
 }
 
-// migrate 给旧版数据库里已有的表补上后来增加的列。
-// CREATE TABLE IF NOT EXISTS 不会改动已有的表；SQLite 的 ADD COLUMN 又没有 IF NOT EXISTS。
-// 新表（如 runs）由 schema.sql 直接创建，不用在这里处理。
-func migrate(db *sql.DB) error {
-	have := map[string]map[string]bool{}
-	for _, col := range []struct{ table, name, ddl string }{
-		{"api_turns", "cache_hit_tokens", "INTEGER NOT NULL DEFAULT 0"},
-		{"api_turns", "cache_miss_tokens", "INTEGER NOT NULL DEFAULT 0"},
-		{"api_turns", "reasoning_tokens", "INTEGER NOT NULL DEFAULT 0"},
-		{"api_turns", "credit", "REAL NOT NULL DEFAULT 0"},
-		{"api_turns", "ttft_ms", "INTEGER NOT NULL DEFAULT 0"},
-		{"api_turns", "run_id", "INTEGER"},
-		{"tool_calls", "run_id", "INTEGER"},
-	} {
-		cols, ok := have[col.table]
-		if !ok {
-			var err error
-			if cols, err = tableColumns(db, col.table); err != nil {
-				return err
-			}
-			have[col.table] = cols
-		}
-		if cols[col.name] {
-			continue
-		}
-		if _, err := db.Exec("ALTER TABLE " + col.table + " ADD COLUMN " + col.name + " " + col.ddl); err != nil {
-			return err
-		}
-		cols[col.name] = true
+// newID 生成 n 字节的随机十六进制 ID：会话 4 字节（8 位），span 8 字节（16 位），trace 16 字节（32 位）。
+func newID(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
 	}
-	// run_id 所在表的旧库也可能缺这一列，所以索引放在补列之后建。
-	for _, index := range []string{
-		"CREATE INDEX IF NOT EXISTS idx_tool_calls_run ON tool_calls(run_id)",
-		"CREATE INDEX IF NOT EXISTS idx_api_turns_run ON api_turns(run_id)",
-	} {
-		if _, err := db.Exec(index); err != nil {
-			return err
-		}
-	}
-	return nil
+	return hex.EncodeToString(b), nil
 }
 
-func tableColumns(db *sql.DB, table string) (map[string]bool, error) {
-	rows, err := db.Query("PRAGMA table_info(" + table + ")")
+// NewSpanID 生成 16 位十六进制的 span ID。随机源失败时 panic，实际上不会发生。
+func NewSpanID() string {
+	id, err := newID(8)
 	if err != nil {
-		return nil, err
+		panic(err)
 	}
-	defer rows.Close()
-	have := map[string]bool{}
-	for rows.Next() {
-		var cid, notNull, pk int
-		var name, typ string
-		var dflt sql.NullString
-		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
-			return nil, err
-		}
-		have[name] = true
-	}
-	return have, rows.Err()
+	return id
 }
 
 func (st *Store) Close() error { return st.db.Close() }
@@ -153,11 +106,11 @@ type Session struct {
 // Create 新建会话，ID 和创建时间由这里生成。
 // 写入第一条消息时才一起落库，所以数据库里没有空会话。
 func (st *Store) Create(meta Meta) (*Session, error) {
-	id := make([]byte, 4)
-	if _, err := rand.Read(id); err != nil {
+	id, err := newID(4)
+	if err != nil {
 		return nil, err
 	}
-	meta.ID = hex.EncodeToString(id)
+	meta.ID = id
 	meta.CreatedAt = time.Now().UTC().Truncate(time.Millisecond)
 	return &Session{Meta: meta, store: st}, nil
 }
@@ -259,20 +212,32 @@ func scanMeta(row interface{ Scan(...any) error }) (Meta, error) {
 // Append 追加一条消息。
 func (s *Session) Append(m llm.Message) error { return s.save(m, nil) }
 
-// StartRun 在 runs 表新建一行，返回任务 ID；任务结束时调用 FinishRun 收尾。
+// StartRun 生成任务 ID（trace）和根 span ID，并在 runs 表新建一行；
+// 任务结束时调用 FinishRun 收尾。
 // 调用前必须先写入一条消息，确保 sessions 表里已有这一行，否则外键不满足。
-func (s *Session) StartRun() (int64, error) {
-	result, err := s.store.db.Exec(
-		"INSERT INTO runs (session_id, created_at) VALUES (?, ?)", s.Meta.ID, now())
+func (s *Session) StartRun() (traceID, rootSpanID string, err error) {
+	traceID, err = newID(16)
 	if err != nil {
-		return 0, err
+		return "", "", err
 	}
-	return result.LastInsertId()
+	rootSpanID, err = newID(8)
+	if err != nil {
+		return "", "", err
+	}
+	_, err = s.store.db.Exec(
+		"INSERT INTO runs (trace_id, session_id, created_at) VALUES (?, ?, ?)", traceID, s.Meta.ID, now())
+	if err != nil {
+		return "", "", err
+	}
+	return traceID, rootSpanID, nil
 }
 
 // RunResult 是一次任务的收尾统计。
 type RunResult struct {
 	StopReason   string
+	Status       string    // 根 span 的状态：ok | error | cancelled
+	StartedAt    time.Time // 任务开始时间，根 span 的 started_at
+	RootSpanID   string    // 根 span 的 span_id
 	Wall         time.Duration
 	ContextBuild time.Duration
 	LLM          time.Duration
@@ -280,20 +245,66 @@ type RunResult struct {
 	Approval     time.Duration
 }
 
-// FinishRun 写入任务的结束时间、结束原因和各阶段耗时。
-func (s *Session) FinishRun(id int64, r RunResult) error {
-	_, err := s.store.db.Exec(`
+// FinishRun 写入任务的结束时间、结束原因和各阶段耗时，并在 spans 表补上根 span。
+func (s *Session) FinishRun(traceID string, r RunResult) error {
+	tx, err := s.store.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback() // 提交之后再调用没有作用
+
+	if _, err := tx.Exec(`
 		UPDATE runs SET finished_at = ?, stop_reason = ?, wall_ms = ?, context_build_ms = ?,
 		                llm_ms = ?, tool_ms = ?, approval_ms = ?
-		WHERE id = ?`,
+		WHERE trace_id = ?`,
 		now(), r.StopReason, r.Wall.Milliseconds(), r.ContextBuild.Milliseconds(),
-		r.LLM.Milliseconds(), r.Tool.Milliseconds(), r.Approval.Milliseconds(), id)
+		r.LLM.Milliseconds(), r.Tool.Milliseconds(), r.Approval.Milliseconds(), traceID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`
+		INSERT INTO spans (span_id, trace_id, parent_span_id, session_id, kind, name,
+		                   started_at, offset_ms, duration_ms, status, created_at)
+		VALUES (?, ?, NULL, ?, 'run', 'run', ?, 0, ?, ?, ?)`,
+		r.RootSpanID, traceID, s.Meta.ID, r.StartedAt.UTC().Format(timeLayout),
+		float64(r.Wall)/float64(time.Millisecond), r.Status, now()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Span 是一次任务里的一个耗时单元，见 schema.sql 的 spans 表。
+// ParentSpanID 为空表示挂在根 span 下。
+type Span struct {
+	SpanID       string
+	TraceID      string
+	ParentSpanID string
+	Kind         string // run | step | context_build | llm | approval | tool
+	Name         string
+	StartedAt    time.Time
+	OffsetMs     float64 // 相对任务开始的毫秒数
+	DurationMs   float64
+	Status       string // ok | error | cancelled
+}
+
+// AppendSpan 在 spans 表记录一个耗时单元。
+func (s *Session) AppendSpan(sp Span) error {
+	var parent any // 根 span 的 parent 存 NULL
+	if sp.ParentSpanID != "" {
+		parent = sp.ParentSpanID
+	}
+	_, err := s.store.db.Exec(`
+		INSERT INTO spans (span_id, trace_id, parent_span_id, session_id, kind, name,
+		                   started_at, offset_ms, duration_ms, status, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sp.SpanID, sp.TraceID, parent, s.Meta.ID, sp.Kind, sp.Name,
+		sp.StartedAt.UTC().Format(timeLayout), sp.OffsetMs, sp.DurationMs, sp.Status, now())
 	return err
 }
 
 // Turn 是一次模型请求的统计。
 type Turn struct {
-	RunID        int64 // 所属任务，0 表示不关联（旧数据或测试）
+	TraceID      string // 所属任务，空表示不关联
+	SpanID       string // 这次请求的 llm span
 	FinishReason string
 	Usage        llm.Usage
 	Latency      time.Duration
@@ -304,12 +315,13 @@ type Turn struct {
 func (s *Session) AppendReply(m llm.Message, t Turn) error {
 	return s.save(m, func(tx *sql.Tx, messageID int64) error {
 		_, err := tx.Exec(`
-			INSERT INTO api_turns (session_id, message_id, run_id, prompt_tokens, completion_tokens,
+			INSERT INTO api_turns (session_id, message_id, trace_id, span_id, prompt_tokens, completion_tokens,
 			                       total_tokens, cache_hit_tokens, cache_miss_tokens,
 			                       reasoning_tokens, credit, ttft_ms,
 			                       latency_ms, finish_reason, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			s.Meta.ID, messageID, nullableID(t.RunID), t.Usage.PromptTokens, t.Usage.CompletionTokens,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			s.Meta.ID, messageID, nullableString(t.TraceID), nullableString(t.SpanID),
+			t.Usage.PromptTokens, t.Usage.CompletionTokens,
 			t.Usage.TotalTokens, t.Usage.CachedPromptTokens(), t.Usage.UncachedPromptTokens(),
 			t.Usage.ReasoningTokens(), t.Usage.Credit, t.TTFT.Milliseconds(),
 			t.Latency.Milliseconds(), t.FinishReason, now())
@@ -317,17 +329,18 @@ func (s *Session) AppendReply(m llm.Message, t Turn) error {
 	})
 }
 
-// nullableID 把 0 存成 NULL，用来表示“没有关联”。
-func nullableID(id int64) any {
-	if id == 0 {
+// nullableString 把空字符串存成 NULL，用来表示“没有关联”。
+func nullableString(s string) any {
+	if s == "" {
 		return nil
 	}
-	return id
+	return s
 }
 
 // ToolRun 是一次工具调用的结果。Duration 为 0 表示没有执行。
 type ToolRun struct {
-	RunID    int64 // 所属任务，0 表示不关联
+	TraceID  string // 所属任务，空表示不关联
+	SpanID   string // 这次调用的 tool span
 	Call     llm.ToolCall
 	Output   string
 	IsError  bool
@@ -344,12 +357,12 @@ func (s *Session) AppendToolResult(r ToolRun) error {
 		}
 		// 工具结果总是紧跟在发起调用的 assistant 消息之后，所以取最近的一条。
 		_, err := tx.Exec(`
-			INSERT INTO tool_calls (session_id, message_id, run_id, call_id, name, args, output,
+			INSERT INTO tool_calls (session_id, message_id, trace_id, span_id, call_id, name, args, output,
 			                        is_error, duration_ms, created_at)
 			VALUES (?1, (SELECT MAX(id) FROM messages WHERE session_id = ?1 AND role = 'assistant'),
-			        ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`,
-			s.Meta.ID, nullableID(r.RunID), r.Call.ID, r.Call.Function.Name, r.Call.Function.Arguments, r.Output,
-			r.IsError, duration, now())
+			        ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
+			s.Meta.ID, nullableString(r.TraceID), nullableString(r.SpanID), r.Call.ID, r.Call.Function.Name,
+			r.Call.Function.Arguments, r.Output, r.IsError, duration, now())
 		return err
 	})
 }

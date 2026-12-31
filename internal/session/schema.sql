@@ -1,7 +1,10 @@
 -- TreeAgent 持久化的全部内容。注释写在表内，sqlite3 里执行 .schema 也能看到。
 --
 -- 只有 sessions 和 messages 参与运行：恢复会话时读出来，拼成请求发给模型。
--- runs、tool_calls 和 api_turns 只写不读，用来事后查看和统计，删掉也不影响继续对话。
+-- runs、spans、tool_calls 和 api_turns 只写不读，用来事后查看和统计，删掉也不影响继续对话。
+--
+-- 标识：session_id 8 位十六进制，一次会话一个；trace_id 32 位十六进制，一次任务（trace）一个，
+-- 即 runs 表的主键；span_id 16 位十六进制，一个耗时单元一个。
 
 CREATE TABLE IF NOT EXISTS sessions (
   -- 一次会话一行，创建后不再修改
@@ -31,8 +34,9 @@ CREATE TABLE IF NOT EXISTS tool_calls (
   id          INTEGER PRIMARY KEY,
   session_id  TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   message_id  INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,  -- 发起调用的 assistant 消息
-  run_id      INTEGER,             -- 所属任务，见 runs 表；旧数据为 NULL
-  call_id     TEXT NOT NULL,       -- 模型生成的调用 ID
+  trace_id    TEXT,                -- 所属任务，见 runs 表
+  span_id     TEXT,                -- 这次调用的 tool span，见 spans 表
+  call_id     TEXT NOT NULL,       -- 模型生成的调用 ID，只是工具调用的属性，不是 span ID
   name        TEXT NOT NULL,       -- read | write | edit | bash
   args        TEXT NOT NULL,       -- JSON
   output      TEXT NOT NULL,       -- 交给模型的结果
@@ -42,8 +46,9 @@ CREATE TABLE IF NOT EXISTS tool_calls (
 );
 
 CREATE TABLE IF NOT EXISTS runs (
-  -- 一次任务（一次 Agent.Run）一行：从用户发出一条任务到 agent 停下
-  id               INTEGER PRIMARY KEY,
+  -- 一次任务（一次 Agent.Run）一行：从用户发出一条任务到 agent 停下。
+  -- trace_id 就是任务 ID，也是 trace 的根。
+  trace_id         TEXT PRIMARY KEY,  -- 32 位十六进制
   session_id       TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   created_at       TEXT NOT NULL,  -- 任务开始时间，UTC，下同
   finished_at      TEXT,           -- 任务结束时间；NULL 表示异常退出没来得及收尾
@@ -55,12 +60,30 @@ CREATE TABLE IF NOT EXISTS runs (
   approval_ms      INTEGER NOT NULL DEFAULT 0   -- 等待用户确认的耗时之和
 );
 
+CREATE TABLE IF NOT EXISTS spans (
+  -- 一次任务里的耗时单元，每个 span 一行。按 offset_ms 排序就是任务的时间线。
+  -- 层级：run 根 span -> step（每一轮）-> context_build / llm / approval / tool。
+  id             INTEGER PRIMARY KEY,
+  span_id        TEXT NOT NULL UNIQUE,  -- 16 位十六进制
+  trace_id       TEXT NOT NULL REFERENCES runs(trace_id) ON DELETE CASCADE,
+  parent_span_id TEXT,                  -- 上层 span 的 span_id；NULL 表示根 span
+  session_id     TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  kind           TEXT NOT NULL,   -- run | step | context_build | llm | approval | tool
+  name           TEXT NOT NULL,   -- llm 是模型名，tool 和 approval 是工具名，其余同 kind
+  started_at     TEXT NOT NULL,   -- 开始时间，UTC
+  offset_ms      REAL NOT NULL,   -- 相对任务开始的毫秒数
+  duration_ms    REAL NOT NULL,   -- 耗时，毫秒
+  status         TEXT NOT NULL,   -- ok | error | cancelled
+  created_at     TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS api_turns (
   -- 模型请求的统计，一次请求一行
   id                INTEGER PRIMARY KEY,
   session_id        TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   message_id        INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,  -- 这次请求得到的 assistant 消息
-  run_id            INTEGER,             -- 所属任务，见 runs 表；旧数据为 NULL
+  trace_id          TEXT,                -- 所属任务，见 runs 表
+  span_id           TEXT,                -- 这次请求的 llm span，见 spans 表
   prompt_tokens     INTEGER NOT NULL,  -- 输入，随历史变长而增长
   completion_tokens INTEGER NOT NULL,  -- 输出
   total_tokens      INTEGER NOT NULL,
@@ -75,6 +98,10 @@ CREATE TABLE IF NOT EXISTS api_turns (
 );
 
 CREATE INDEX IF NOT EXISTS idx_tool_calls_session ON tool_calls(session_id);
+CREATE INDEX IF NOT EXISTS idx_tool_calls_trace ON tool_calls(trace_id);
 CREATE INDEX IF NOT EXISTS idx_api_turns_session ON api_turns(session_id);
--- run_id 是后来加的列，旧库要先由 migrate 补列后才能建索引，见 session.go。
+CREATE INDEX IF NOT EXISTS idx_api_turns_trace ON api_turns(trace_id);
 CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id);
+CREATE INDEX IF NOT EXISTS idx_spans_trace ON spans(trace_id, offset_ms);
+CREATE INDEX IF NOT EXISTS idx_spans_session ON spans(session_id);
+CREATE INDEX IF NOT EXISTS idx_spans_parent ON spans(parent_span_id);
