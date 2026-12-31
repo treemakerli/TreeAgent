@@ -192,7 +192,7 @@ func (a *app) handle(prompt string) error {
 	defer stop()
 	out, err := a.agent.Run(ctx, a.session, prompt)
 	a.endLine()
-	fmt.Fprintf(os.Stderr, "[%d 步 | %d 次工具调用 | %d tokens]\n", out.Steps, out.ToolCalls, out.Tokens)
+	fmt.Fprintln(os.Stderr, formatSummary(out))
 	if err != nil {
 		return err
 	}
@@ -205,6 +205,20 @@ func (a *app) handle(prompt string) error {
 		return exitError{errors.New("已中断"), 130} // 128 + SIGINT，shell 的惯例
 	}
 	return nil
+}
+
+// formatSummary 生成任务结束时打印在 stderr 上的统计行。
+// 缓存命中率只统计输入：命中数占输入总数的百分比，四舍五入。
+func formatSummary(out agent.Outcome) string {
+	usage := fmt.Sprintf("%d tokens", out.Tokens)
+	if out.PromptTokens > 0 || out.CompletionTokens > 0 {
+		usage = fmt.Sprintf("%d tokens（输入 %d / 输出 %d", out.Tokens, out.PromptTokens, out.CompletionTokens)
+		if cache := out.CacheHitTokens + out.CacheMissTokens; cache > 0 {
+			usage += fmt.Sprintf("，缓存命中 %d · %d%%", out.CacheHitTokens, (out.CacheHitTokens*100+cache/2)/cache)
+		}
+		usage += "）"
+	}
+	return fmt.Sprintf("[%d 步 | %d 次工具调用 | %s]", out.Steps, out.ToolCalls, usage)
 }
 
 func (a *app) printText(s string) {

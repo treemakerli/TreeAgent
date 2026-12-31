@@ -48,6 +48,8 @@ CREATE TABLE IF NOT EXISTS api_turns (
   prompt_tokens     INTEGER NOT NULL,  -- 输入，随历史变长而增长
   completion_tokens INTEGER NOT NULL,  -- 输出
   total_tokens      INTEGER NOT NULL,
+  cache_hit_tokens  INTEGER NOT NULL DEFAULT 0,   -- 输入中命中缓存的部分
+  cache_miss_tokens INTEGER NOT NULL DEFAULT 0,   -- 输入中未命中缓存的部分
   latency_ms        INTEGER NOT NULL,
   finish_reason     TEXT NOT NULL,
   created_at        TEXT NOT NULL

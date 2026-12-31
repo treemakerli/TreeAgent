@@ -1,6 +1,7 @@
 package session
 
 import (
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -40,7 +41,10 @@ func TestReopenRestoresSession(t *testing.T) {
 	for _, err := range []error{
 		s.Append(llm.Message{Role: "user", Content: "你好\n'); DROP TABLE messages; --"}),
 		s.AppendReply(llm.Message{Role: "assistant", ToolCalls: []llm.ToolCall{call}},
-			Turn{FinishReason: "tool_calls", Usage: llm.Usage{PromptTokens: 7, CompletionTokens: 3, TotalTokens: 10}, Latency: time.Second}),
+			Turn{FinishReason: "tool_calls", Usage: llm.Usage{
+				PromptTokens: 7, CompletionTokens: 3, TotalTokens: 10,
+				PromptCacheHitTokens: 4, PromptCacheMissTokens: 3,
+			}, Latency: time.Second}),
 		s.AppendToolResult(ToolRun{Call: call, Output: "ok", Duration: 5 * time.Millisecond}),
 	} {
 		if err != nil {
@@ -63,13 +67,13 @@ func TestReopenRestoresSession(t *testing.T) {
 
 	// 两张记录表都应指向那条 assistant 消息。
 	var name, role string
-	var tokens, duration int
+	var tokens, duration, hit, miss int
 	err = st.db.QueryRow(`
-		SELECT m.role, c.name, c.duration_ms, a.total_tokens
+		SELECT m.role, c.name, c.duration_ms, a.total_tokens, a.cache_hit_tokens, a.cache_miss_tokens
 		FROM messages m JOIN tool_calls c ON c.message_id = m.id JOIN api_turns a ON a.message_id = m.id`,
-	).Scan(&role, &name, &duration, &tokens)
-	if err != nil || role != "assistant" || name != "read" || duration != 5 || tokens != 10 {
-		t.Fatalf("%s %s %d %d %v", role, name, duration, tokens, err)
+	).Scan(&role, &name, &duration, &tokens, &hit, &miss)
+	if err != nil || role != "assistant" || name != "read" || duration != 5 || tokens != 10 || hit != 4 || miss != 3 {
+		t.Fatalf("%s %s %d %d %d %d %v", role, name, duration, tokens, hit, miss, err)
 	}
 
 	info, err := os.Stat(path)
@@ -144,6 +148,67 @@ func TestLockAlternatesBetweenProcesses(t *testing.T) {
 	defer unlock()
 	if len(b.Messages) != 2 {
 		t.Fatalf("加锁后没有读到最新历史: %+v", b.Messages)
+	}
+}
+
+func TestMigrateAddsCacheColumns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	// 旧版数据库：api_turns 没有缓存列，里面已经有一条记录。
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`
+		CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, model TEXT NOT NULL,
+			cwd TEXT NOT NULL, system_prompt TEXT NOT NULL, created_at TEXT NOT NULL);
+		CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, seq INTEGER NOT NULL,
+			role TEXT NOT NULL, content TEXT NOT NULL, tool_calls TEXT, tool_call_id TEXT,
+			created_at TEXT NOT NULL, UNIQUE (session_id, seq));
+		CREATE TABLE api_turns (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, message_id INTEGER NOT NULL,
+			prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL,
+			latency_ms INTEGER NOT NULL, finish_reason TEXT NOT NULL, created_at TEXT NOT NULL);
+		INSERT INTO sessions VALUES ('s1', 't', 'm', '/w', 'sys', '2026-01-01T00:00:00.000Z');
+		INSERT INTO messages VALUES (1, 's1', 1, 'assistant', 'hi', NULL, NULL, '2026-01-01T00:00:00.000Z');
+		INSERT INTO api_turns VALUES (1, 's1', 1, 10, 2, 12, 5, 'stop', '2026-01-01T00:00:00.000Z');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// 重复打开不应报错，相当于迁移可以反复执行。
+	for range 2 {
+		st := openStore(t, path)
+		var total, hit, miss int
+		if err := st.db.QueryRow("SELECT total_tokens, cache_hit_tokens, cache_miss_tokens FROM api_turns WHERE id = 1").
+			Scan(&total, &hit, &miss); err != nil {
+			t.Fatal(err)
+		}
+		if total != 12 || hit != 0 || miss != 0 {
+			t.Fatalf("旧记录 = total %d hit %d miss %d", total, hit, miss)
+		}
+
+		// 迁移后新记录能写入缓存字段。
+		s, err := st.Load("s1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AppendReply(llm.Message{Role: "assistant", Content: "ok"}, Turn{
+			FinishReason: "stop",
+			Usage: llm.Usage{PromptTokens: 20, CompletionTokens: 4, TotalTokens: 24,
+				PromptCacheHitTokens: 16, PromptCacheMissTokens: 4},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.db.QueryRow("SELECT cache_hit_tokens, cache_miss_tokens FROM api_turns WHERE session_id = 's1' ORDER BY id DESC LIMIT 1").
+			Scan(&hit, &miss); err != nil {
+			t.Fatal(err)
+		}
+		if hit != 16 || miss != 4 {
+			t.Fatalf("新记录 hit=%d miss=%d", hit, miss)
+		}
+		st.Close()
 	}
 }
 

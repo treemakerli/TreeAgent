@@ -17,7 +17,11 @@ import (
 )
 
 // scripted 按顺序返回预设回复，全程离线。
-type scripted struct{ replies []llm.Message }
+type scripted struct {
+	replies []llm.Message
+	usage   []llm.Usage // 为空或超出长度时每轮固定 10 tokens
+	n       int
+}
 
 func (c *scripted) Chat(ctx context.Context, _ llm.Request, onText func(string)) (llm.Response, error) {
 	if len(c.replies) == 0 {
@@ -25,10 +29,15 @@ func (c *scripted) Chat(ctx context.Context, _ llm.Request, onText func(string))
 	}
 	m := c.replies[0]
 	c.replies = c.replies[1:]
+	usage := llm.Usage{TotalTokens: 10}
+	if c.n < len(c.usage) {
+		usage = c.usage[c.n]
+	}
+	c.n++
 	if m.Content != "" {
 		onText(m.Content)
 	}
-	return llm.Response{Message: m, Usage: llm.Usage{TotalTokens: 10}}, nil
+	return llm.Response{Message: m, Usage: usage}, nil
 }
 
 func say(text string) llm.Message { return llm.Message{Role: "assistant", Content: text} }
@@ -49,6 +58,11 @@ type client struct {
 
 func start(t *testing.T, dbPath string, replies ...llm.Message) *client {
 	t.Helper()
+	return startWith(t, dbPath, &scripted{replies: replies})
+}
+
+func startWith(t *testing.T, dbPath string, model llm.Client) *client {
+	t.Helper()
 	store, err := session.OpenStore(dbPath)
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +70,7 @@ func start(t *testing.T, dbPath string, replies ...llm.Message) *client {
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	c := &client{t: t, in: inW, msgs: make(chan message, 100), done: make(chan error, 1)}
-	server := &Server{Store: store, Client: &scripted{replies}, Model: "m", MaxSteps: 3}
+	server := &Server{Store: store, Client: model, Model: "m", MaxSteps: 3}
 	go func() {
 		err := server.Serve(context.Background(), inR, outW)
 		store.Close()
@@ -371,6 +385,48 @@ func TestRejectsBadInput(t *testing.T) {
 	c.wantError("null", codeParse)
 	c.send(`{"jsonrpc":"2.0","method":"没听过的通知"}`)
 	c.newSession(cwd) // 出错之后连接仍然可用
+}
+
+func TestPromptMetaReportsCacheUsage(t *testing.T) {
+	c := startWith(t, filepath.Join(t.TempDir(), "a.db"), &scripted{
+		replies: []llm.Message{use("r", "read", `{"path":"."}`), say("好")},
+		usage: []llm.Usage{
+			{PromptTokens: 100, CompletionTokens: 10, TotalTokens: 110, PromptCacheHitTokens: 0, PromptCacheMissTokens: 100},
+			{PromptTokens: 200, CompletionTokens: 20, TotalTokens: 220, PromptCacheHitTokens: 192, PromptCacheMissTokens: 8},
+		},
+	})
+	c.prompt("2", c.newSession(t.TempDir()), "go")
+	m, _ := c.until("2")
+	if m.Error != nil {
+		t.Fatalf("%s", encode(m))
+	}
+	var r promptResult
+	if err := json.Unmarshal(m.Result, &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.StopReason != "end_turn" {
+		t.Fatalf("stopReason = %q", r.StopReason)
+	}
+	want := map[string]int{
+		"steps": 2, "toolCalls": 1, "tokens": 330,
+		"promptTokens": 300, "completionTokens": 30, "cacheHitTokens": 192, "cacheMissTokens": 108,
+	}
+	var raw struct {
+		Meta struct {
+			TreeAgent map[string]int `json:"treeagent"`
+		} `json:"_meta"`
+	}
+	if err := json.Unmarshal(m.Result, &raw); err != nil {
+		t.Fatal(err)
+	}
+	for key, n := range want {
+		if got := raw.Meta.TreeAgent[key]; got != n {
+			t.Errorf("_meta.treeagent.%s = %d，期望 %d", key, got, n)
+		}
+	}
+	if len(raw.Meta.TreeAgent) != len(want) {
+		t.Errorf("_meta.treeagent 字段数 = %d，期望 %d: %s", len(raw.Meta.TreeAgent), len(want), encode(m))
+	}
 }
 
 func TestPromptText(t *testing.T) {

@@ -248,7 +248,11 @@ func (s *Server) prompt(ctx context.Context, id, raw json.RawMessage) *rpcError 
 		}
 		s.conn.reply(id, promptResult{
 			StopReason: string(out.Stop),
-			Meta:       promptMeta{Stats: turnStats{Steps: out.Steps, ToolCalls: out.ToolCalls, Tokens: out.Tokens}},
+			Meta: promptMeta{Stats: turnStats{
+				Steps: out.Steps, ToolCalls: out.ToolCalls, Tokens: out.Tokens,
+				PromptTokens: out.PromptTokens, CompletionTokens: out.CompletionTokens,
+				CacheHitTokens: out.CacheHitTokens, CacheMissTokens: out.CacheMissTokens,
+			}},
 		}, nil)
 	})
 	return nil
