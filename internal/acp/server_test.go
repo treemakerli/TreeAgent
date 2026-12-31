@@ -3,6 +3,8 @@ package acp
 import (
 	"bufio"
 	"context"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -389,7 +391,8 @@ func TestRejectsBadInput(t *testing.T) {
 }
 
 func TestPromptMetaReportsCacheUsage(t *testing.T) {
-	c := startWith(t, filepath.Join(t.TempDir(), "a.db"), &scripted{
+	path := filepath.Join(t.TempDir(), "a.db")
+	c := startWith(t, path, &scripted{
 		replies: []llm.Message{use("r", "read", `{"path":"."}`), say("好")},
 		usage: []llm.Usage{
 			{PromptTokens: 100, CompletionTokens: 10, TotalTokens: 110, PromptCacheHitTokens: 0, PromptCacheMissTokens: 100,
@@ -417,6 +420,23 @@ func TestPromptMetaReportsCacheUsage(t *testing.T) {
 		stats.ReasoningTokens != 10 || stats.TTFTMs != 0 || math.Abs(stats.Credit-0.03) > 1e-9 {
 		t.Fatalf("stats = %+v", stats)
 	}
+	if !isHexID(stats.TraceID, 32) {
+		t.Fatalf("traceId = %q", stats.TraceID)
+	}
+
+	// traceId 就是落库的任务 ID，根 span 也在这个 trace 下。
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var runs, rootSpans int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM runs WHERE trace_id = ?`, stats.TraceID).Scan(&runs); err != nil || runs != 1 {
+		t.Fatalf("runs trace = %d, %v", runs, err)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM spans WHERE trace_id = ? AND kind = 'run'`, stats.TraceID).Scan(&rootSpans); err != nil || rootSpans != 1 {
+		t.Fatalf("root spans = %d, %v", rootSpans, err)
+	}
 
 	// 时间类字段值随机器不同，只检查字段齐全且能解析成数字。
 	var raw struct {
@@ -437,9 +457,17 @@ func TestPromptMetaReportsCacheUsage(t *testing.T) {
 			t.Errorf("_meta.treeagent 缺少数字字段 %s: %s", key, encode(m))
 		}
 	}
-	if len(raw.Meta.TreeAgent) != 17 {
-		t.Errorf("_meta.treeagent 字段数 = %d，期望 17: %s", len(raw.Meta.TreeAgent), encode(m))
+	if len(raw.Meta.TreeAgent) != 18 {
+		t.Errorf("_meta.treeagent 字段数 = %d，期望 18: %s", len(raw.Meta.TreeAgent), encode(m))
 	}
+}
+
+func isHexID(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
 }
 
 func TestPromptText(t *testing.T) {

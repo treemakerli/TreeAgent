@@ -307,7 +307,8 @@ func (s *Server) hooks(sessionID, cwd string) agent.Hooks {
 // turnStatsOf 把 agent 的结果转成 _meta.treeagent 的统计字段。
 func turnStatsOf(out agent.Outcome) turnStats {
 	return turnStats{
-		Steps: out.Steps, ToolCalls: out.ToolCalls, Tokens: out.Tokens,
+		TraceID: out.TraceID,
+		Steps:   out.Steps, ToolCalls: out.ToolCalls, Tokens: out.Tokens,
 		PromptTokens: out.PromptTokens, CompletionTokens: out.CompletionTokens,
 		CacheHitTokens: out.CacheHitTokens, CacheMissTokens: out.CacheMissTokens,
 		ReasoningTokens: out.ReasoningTokens,

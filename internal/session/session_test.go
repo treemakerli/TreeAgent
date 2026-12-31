@@ -2,6 +2,7 @@ package session
 
 import (
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
@@ -68,12 +69,17 @@ func TestReopenRestoresSession(t *testing.T) {
 	// 两张记录表都应指向那条 assistant 消息。
 	var name, role string
 	var tokens, duration, hit, miss int
+	var apiTrace, apiSpan, toolTrace, toolSpan sql.NullString
 	err = st.db.QueryRow(`
-		SELECT m.role, c.name, c.duration_ms, a.total_tokens, a.cache_hit_tokens, a.cache_miss_tokens
+		SELECT m.role, c.name, c.duration_ms, a.total_tokens, a.cache_hit_tokens, a.cache_miss_tokens,
+		       a.trace_id, a.span_id, c.trace_id, c.span_id
 		FROM messages m JOIN tool_calls c ON c.message_id = m.id JOIN api_turns a ON a.message_id = m.id`,
-	).Scan(&role, &name, &duration, &tokens, &hit, &miss)
+	).Scan(&role, &name, &duration, &tokens, &hit, &miss, &apiTrace, &apiSpan, &toolTrace, &toolSpan)
 	if err != nil || role != "assistant" || name != "read" || duration != 5 || tokens != 10 || hit != 4 || miss != 3 {
 		t.Fatalf("%s %s %d %d %d %d %v", role, name, duration, tokens, hit, miss, err)
+	}
+	if apiTrace.Valid || apiSpan.Valid || toolTrace.Valid || toolSpan.Valid {
+		t.Fatalf("没有关联任务时应存 NULL: %v %v %v %v", apiTrace, apiSpan, toolTrace, toolSpan)
 	}
 
 	info, err := os.Stat(path)
@@ -151,109 +157,132 @@ func TestLockAlternatesBetweenProcesses(t *testing.T) {
 	}
 }
 
-func TestMigrateAddsCacheColumns(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "old.db")
-	// 旧版数据库：api_turns 没有缓存、推理和 run 列，tool_calls 没有 run_id，runs 表不存在。
-	db, err := sql.Open("sqlite", path)
+func TestRunAndSpansPersist(t *testing.T) {
+	st := openStore(t, filepath.Join(t.TempDir(), "a.db"))
+	s := newSession(t, st)
+	if err := s.Append(llm.Message{Role: "user", Content: "go"}); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	traceID, rootSpanID, err := s.StartRun()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`
-		CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, model TEXT NOT NULL,
-			cwd TEXT NOT NULL, system_prompt TEXT NOT NULL, created_at TEXT NOT NULL);
-		CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, seq INTEGER NOT NULL,
-			role TEXT NOT NULL, content TEXT NOT NULL, tool_calls TEXT, tool_call_id TEXT,
-			created_at TEXT NOT NULL, UNIQUE (session_id, seq));
-		CREATE TABLE tool_calls (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, message_id INTEGER NOT NULL,
-			call_id TEXT NOT NULL, name TEXT NOT NULL, args TEXT NOT NULL, output TEXT NOT NULL,
-			is_error INTEGER NOT NULL, duration_ms INTEGER, created_at TEXT NOT NULL);
-		CREATE TABLE api_turns (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, message_id INTEGER NOT NULL,
-			prompt_tokens INTEGER NOT NULL, completion_tokens INTEGER NOT NULL, total_tokens INTEGER NOT NULL,
-			latency_ms INTEGER NOT NULL, finish_reason TEXT NOT NULL, created_at TEXT NOT NULL);
-		INSERT INTO sessions VALUES ('s1', 't', 'm', '/w', 'sys', '2026-01-01T00:00:00.000Z');
-		INSERT INTO messages VALUES (1, 's1', 1, 'assistant', 'hi', NULL, NULL, '2026-01-01T00:00:00.000Z');
-		INSERT INTO tool_calls VALUES (1, 's1', 1, 'c1', 'read', '{}', 'ok', 0, 5, '2026-01-01T00:00:00.000Z');
-		INSERT INTO api_turns VALUES (1, 's1', 1, 10, 2, 12, 5, 'stop', '2026-01-01T00:00:00.000Z');
-	`); err != nil {
+	if !isHex(traceID, 32) || !isHex(rootSpanID, 16) || traceID == rootSpanID {
+		t.Fatalf("ID 格式不对: trace=%q root=%q", traceID, rootSpanID)
+	}
+
+	stepID, llmSpanID, toolSpanID := NewSpanID(), NewSpanID(), NewSpanID()
+	for _, sp := range []Span{
+		{SpanID: stepID, TraceID: traceID, ParentSpanID: rootSpanID, Kind: "step", Name: "step",
+			StartedAt: started, OffsetMs: 1.5, DurationMs: 90, Status: "ok"},
+		{SpanID: llmSpanID, TraceID: traceID, ParentSpanID: stepID, Kind: "llm", Name: "m",
+			StartedAt: started, OffsetMs: 2, DurationMs: 50, Status: "ok"},
+		{SpanID: toolSpanID, TraceID: traceID, ParentSpanID: stepID, Kind: "tool", Name: "read",
+			StartedAt: started, OffsetMs: 60, DurationMs: 0, Status: "error"},
+	} {
+		if err := s.AppendSpan(sp); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := s.AppendReply(llm.Message{Role: "assistant", Content: "ok"}, Turn{
+		TraceID: traceID, SpanID: llmSpanID, FinishReason: "stop", TTFT: 250 * time.Millisecond,
+		Usage: llm.Usage{PromptTokens: 20, CompletionTokens: 4, TotalTokens: 24,
+			PromptCacheHitTokens: 16, PromptCacheMissTokens: 4,
+			CompletionTokensDetails: &llm.CompletionTokensDetails{ReasoningTokens: 3}, Credit: 0.25},
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Close(); err != nil {
+	call := llm.ToolCall{ID: "c2", Type: "function", Function: llm.FunctionCall{Name: "read", Arguments: "{}"}}
+	if err := s.AppendToolResult(ToolRun{TraceID: traceID, SpanID: toolSpanID, Call: call, Output: "ok", Duration: time.Millisecond}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishRun(traceID, RunResult{
+		StopReason: "end_turn", Status: "ok", StartedAt: started, RootSpanID: rootSpanID,
+		Wall: 2 * time.Second, ContextBuild: 10 * time.Millisecond,
+		LLM: time.Second, Tool: 5 * time.Millisecond, Approval: 20 * time.Millisecond,
+	}); err != nil {
 		t.Fatal(err)
 	}
 
-	// 重复打开不应报错，相当于迁移可以反复执行。
-	for range 2 {
-		st := openStore(t, path)
-		var total, hit, miss, reasoning, ttft int
-		var credit float64
-		var runID, toolRun sql.NullInt64
-		if err := st.db.QueryRow(`SELECT total_tokens, cache_hit_tokens, cache_miss_tokens,
-			reasoning_tokens, credit, ttft_ms, run_id FROM api_turns WHERE id = 1`).
-			Scan(&total, &hit, &miss, &reasoning, &credit, &ttft, &runID); err != nil {
-			t.Fatal(err)
-		}
-		if total != 12 || hit != 0 || miss != 0 || reasoning != 0 || credit != 0 || ttft != 0 || runID.Valid {
-			t.Fatalf("旧 api_turns = total %d hit %d miss %d reasoning %d credit %v ttft %d run %v",
-				total, hit, miss, reasoning, credit, ttft, runID)
-		}
-		if err := st.db.QueryRow(`SELECT run_id FROM tool_calls WHERE id = 1`).Scan(&toolRun); err != nil || toolRun.Valid {
-			t.Fatalf("旧 tool_calls run_id 应为空: %v %v", toolRun, err)
-		}
-
-		// 迁移后新任务、模型请求和工具调用都能写入新字段。
-		s, err := st.Load("s1")
-		if err != nil {
-			t.Fatal(err)
-		}
-		run, err := s.StartRun()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := s.AppendReply(llm.Message{Role: "assistant", Content: "ok"}, Turn{
-			RunID: run, FinishReason: "stop", TTFT: 250 * time.Millisecond,
-			Usage: llm.Usage{PromptTokens: 20, CompletionTokens: 4, TotalTokens: 24,
-				PromptCacheHitTokens: 16, PromptCacheMissTokens: 4,
-				CompletionTokensDetails: &llm.CompletionTokensDetails{ReasoningTokens: 3}, Credit: 0.25},
-		}); err != nil {
-			t.Fatal(err)
-		}
-		call := llm.ToolCall{ID: "c2", Type: "function", Function: llm.FunctionCall{Name: "read", Arguments: "{}"}}
-		if err := s.AppendToolResult(ToolRun{RunID: run, Call: call, Output: "ok", Duration: time.Millisecond}); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.FinishRun(run, RunResult{
-			StopReason: "end_turn", Wall: 2 * time.Second, ContextBuild: 10 * time.Millisecond,
-			LLM: time.Second, Tool: 5 * time.Millisecond, Approval: 20 * time.Millisecond,
-		}); err != nil {
-			t.Fatal(err)
-		}
-
-		if err := st.db.QueryRow(`SELECT cache_hit_tokens, cache_miss_tokens, reasoning_tokens, credit, ttft_ms, run_id
-			FROM api_turns WHERE session_id = 's1' ORDER BY id DESC LIMIT 1`).
-			Scan(&hit, &miss, &reasoning, &credit, &ttft, &runID); err != nil {
-			t.Fatal(err)
-		}
-		if hit != 16 || miss != 4 || reasoning != 3 || credit != 0.25 || ttft != 250 || runID.Int64 != run {
-			t.Fatalf("新 api_turns = hit %d miss %d reasoning %d credit %v ttft %d run %v",
-				hit, miss, reasoning, credit, ttft, runID)
-		}
-		var tools int
-		if err := st.db.QueryRow(`SELECT COUNT(*) FROM tool_calls WHERE run_id = ?`, run).Scan(&tools); err != nil || tools != 1 {
-			t.Fatalf("tool_calls run 关联 = %d, %v", tools, err)
-		}
-		var stop string
-		var finished sql.NullString
-		var wall, contextMs, llmMs, toolMs, approvalMs int
-		if err := st.db.QueryRow(`SELECT stop_reason, finished_at, wall_ms, context_build_ms, llm_ms, tool_ms, approval_ms
-			FROM runs WHERE id = ?`, run).Scan(&stop, &finished, &wall, &contextMs, &llmMs, &toolMs, &approvalMs); err != nil {
-			t.Fatal(err)
-		}
-		if stop != "end_turn" || !finished.Valid || wall != 2000 || contextMs != 10 || llmMs != 1000 || toolMs != 5 || approvalMs != 20 {
-			t.Fatalf("runs = stop %q finished %v wall %d context %d llm %d tool %d approval %d",
-				stop, finished, wall, contextMs, llmMs, toolMs, approvalMs)
-		}
-		st.Close()
+	// api_turns 和 tool_calls 都指向所属任务和对应的 span。
+	var apiTrace, apiSpan, toolTrace, toolSpan string
+	var hit, miss, reasoning, ttft int
+	var credit float64
+	if err := st.db.QueryRow(`SELECT trace_id, span_id, cache_hit_tokens, cache_miss_tokens,
+		reasoning_tokens, credit, ttft_ms FROM api_turns WHERE session_id = ? ORDER BY id DESC LIMIT 1`, s.Meta.ID).
+		Scan(&apiTrace, &apiSpan, &hit, &miss, &reasoning, &credit, &ttft); err != nil {
+		t.Fatal(err)
 	}
+	if apiTrace != traceID || apiSpan != llmSpanID || hit != 16 || miss != 4 || reasoning != 3 || credit != 0.25 || ttft != 250 {
+		t.Fatalf("api_turns = trace %q span %q hit %d miss %d reasoning %d credit %v ttft %d",
+			apiTrace, apiSpan, hit, miss, reasoning, credit, ttft)
+	}
+	if err := st.db.QueryRow(`SELECT trace_id, span_id FROM tool_calls WHERE session_id = ? ORDER BY id DESC LIMIT 1`, s.Meta.ID).
+		Scan(&toolTrace, &toolSpan); err != nil || toolTrace != traceID || toolSpan != toolSpanID {
+		t.Fatalf("tool_calls = %q %q %v", toolTrace, toolSpan, err)
+	}
+
+	// runs 以 trace_id 为主键，FinishRun 补上收尾统计。
+	var stop string
+	var finished sql.NullString
+	var wall, contextMs, llmMs, toolMs, approvalMs int
+	if err := st.db.QueryRow(`SELECT stop_reason, finished_at, wall_ms, context_build_ms, llm_ms, tool_ms, approval_ms
+		FROM runs WHERE trace_id = ?`, traceID).Scan(&stop, &finished, &wall, &contextMs, &llmMs, &toolMs, &approvalMs); err != nil {
+		t.Fatal(err)
+	}
+	if stop != "end_turn" || !finished.Valid || wall != 2000 || contextMs != 10 || llmMs != 1000 || toolMs != 5 || approvalMs != 20 {
+		t.Fatalf("runs = stop %q finished %v wall %d context %d llm %d tool %d approval %d",
+			stop, finished, wall, contextMs, llmMs, toolMs, approvalMs)
+	}
+
+	// spans：根 span 由 FinishRun 写入，parent 为 NULL，offset 为 0；其余 span 挂在根或 step 下。
+	var spans int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM spans WHERE trace_id = ?`, traceID).Scan(&spans); err != nil || spans != 4 {
+		t.Fatalf("spans 数量 = %d, %v", spans, err)
+	}
+	var parent sql.NullString
+	var kind, name, status string
+	var offsetMs, durationMs float64
+	if err := st.db.QueryRow(`SELECT parent_span_id, kind, name, offset_ms, duration_ms, status
+		FROM spans WHERE span_id = ?`, rootSpanID).Scan(&parent, &kind, &name, &offsetMs, &durationMs, &status); err != nil {
+		t.Fatal(err)
+	}
+	if parent.Valid || kind != "run" || name != "run" || offsetMs != 0 || durationMs != 2000 || status != "ok" {
+		t.Fatalf("根 span = parent %v kind %q name %q offset %v duration %v status %q",
+			parent, kind, name, offsetMs, durationMs, status)
+	}
+	if err := st.db.QueryRow(`SELECT parent_span_id, offset_ms, duration_ms, status FROM spans WHERE span_id = ?`, llmSpanID).
+		Scan(&parent, &offsetMs, &durationMs, &status); err != nil {
+		t.Fatal(err)
+	}
+	if parent.String != stepID || offsetMs != 2 || durationMs != 50 || status != "ok" {
+		t.Fatalf("llm span = parent %v offset %v duration %v status %q", parent, offsetMs, durationMs, status)
+	}
+	if err := st.db.QueryRow(`SELECT parent_span_id, duration_ms, status FROM spans WHERE span_id = ?`, toolSpanID).
+		Scan(&parent, &durationMs, &status); err != nil {
+		t.Fatal(err)
+	}
+	if parent.String != stepID || durationMs != 0 || status != "error" {
+		t.Fatalf("tool span = parent %v duration %v status %q", parent, durationMs, status)
+	}
+
+	// 删掉任务会级联删掉它的 spans。
+	if _, err := st.db.Exec(`DELETE FROM runs WHERE trace_id = ?`, traceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM spans`).Scan(&spans); err != nil || spans != 0 {
+		t.Fatalf("级联删除后 spans = %d, %v", spans, err)
+	}
+}
+
+func isHex(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
 }
 
 func TestLoadUnknownSession(t *testing.T) {

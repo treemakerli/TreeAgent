@@ -49,7 +49,7 @@ UTF-8，一行一条 [JSON-RPC 2.0](https://www.jsonrpc.org/specification) 消�
 ← ...tool_call_update，status 变为 in_progress
 ← ...tool_call_update，status 变为 completed，content 是命令输出
 ← ...agent_message_chunk，模型的总结
-← {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","_meta":{"treeagent":{"steps":2,"toolCalls":1,"tokens":2310,"promptTokens":2250,"completionTokens":60,"cacheHitTokens":1024,"cacheMissTokens":1226,"reasoningTokens":18,"credit":0.02,"ttftMs":820,"throughput":240.0,"wallMs":5120,"contextBuildMs":30,"llmMs":3200,"toolMs":1600,"approvalMs":250,"overheadMs":40}}}}
+← {"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","_meta":{"treeagent":{"traceId":"3f9a2c1d7b8e4f60a5d2c9e1b4f7a8d3","steps":2,"toolCalls":1,"tokens":2310,"promptTokens":2250,"completionTokens":60,"cacheHitTokens":1024,"cacheMissTokens":1226,"reasoningTokens":18,"credit":0.02,"ttftMs":820,"throughput":240.0,"wallMs":5120,"contextBuildMs":30,"llmMs":3200,"toolMs":1600,"approvalMs":250,"overheadMs":40}}}}
 ```
 
 ## 客户端可以调用的方法
@@ -102,7 +102,7 @@ UTF-8，一行一条 [JSON-RPC 2.0](https://www.jsonrpc.org/specification) 消�
 
 退出码 0 只表示 agent 正常结束，不代表任务做对了。
 
-`_meta.treeagent` 是 TreeAgent 自己加的统计：请求模型的次数 `steps`、工具调用次数 `toolCalls`、token 总数 `tokens`，以及按每次请求累加的输入 `promptTokens`、输出 `completionTokens`、其中属于推理的 `reasoningTokens`、输入中命中/未命中缓存的 `cacheHitTokens`、`cacheMissTokens`、接口返回的 `credit`。接口不返回缓存字段时命中数为 0，未命中数等于输入数；命中率用 `cacheHitTokens / (cacheHitTokens + cacheMissTokens)` 计算。`ttftMs` 是每步首包耗时均值，`throughput` 是去掉首包后的输出速度（token/秒）。`wallMs` 是任务总耗时，按阶段拆成 `contextBuildMs`（加锁重读历史、拼 system/历史/tools）、`llmMs`（含失败的请求）、`toolMs`（不含等待确认）、`approvalMs`（等待用户确认）和 `overheadMs`（未归类），五项合计约等于 `wallMs`（各阶段分别取整到毫秒）。以后新增字段不会删改已有字段，客户端应忽略不认识的字段。
+`_meta.treeagent` 是 TreeAgent 自己加的统计。`traceId` 是本次任务的标识，32 位十六进制，对应数据库 `runs` 表的主键，详见下一节「标识与耗时单元」。其余是：请求模型的次数 `steps`、工具调用次数 `toolCalls`、token 总数 `tokens`，以及按每次请求累加的输入 `promptTokens`、输出 `completionTokens`、其中属于推理的 `reasoningTokens`、输入中命中/未命中缓存的 `cacheHitTokens`、`cacheMissTokens`、接口返回的 `credit`。接口不返回缓存字段时命中数为 0，未命中数等于输入数；命中率用 `cacheHitTokens / (cacheHitTokens + cacheMissTokens)` 计算。`ttftMs` 是每步首包耗时均值，`throughput` 是去掉首包后的输出速度（token/秒）。`wallMs` 是任务总耗时，按阶段拆成 `contextBuildMs`（加锁重读历史、拼 system/历史/tools）、`llmMs`（含失败的请求）、`toolMs`（不含等待确认）、`approvalMs`（等待用户确认）和 `overheadMs`（未归类），五项合计约等于 `wallMs`（各阶段分别取整到毫秒）。以后新增字段不会删改已有字段，客户端应忽略不认识的字段。
 
 错误码：
 
@@ -114,6 +114,30 @@ UTF-8，一行一条 [JSON-RPC 2.0](https://www.jsonrpc.org/specification) 消�
 | -32602 | 参数有误 |
 | -32603 | 执行失败，如模型接口报错 |
 | -32002 | 会话不存在，或没有打开 |
+
+## 标识与耗时单元
+
+| 标识 | 长度 | 含义 |
+|---|---|---|
+| `sessionId` | 8 位十六进制 | 一次会话，对应 `sessions.id` |
+| `traceId` | 32 位十六进制 | 一次任务（一条 `session/prompt`），对应 `runs.trace_id`，也是 trace 的根 |
+| `spanId` | 16 位十六进制 | 一个耗时单元，对应 `spans.span_id` |
+
+数据都保存在 `~/.treeagent/treeagent.db`。一次任务的时间线记在 `spans` 表，按 `offset_ms`（相对任务开始的毫秒数）排序就是瀑布图：
+
+```
+run                    任务根 span，offset 为 0，耗时等于 wallMs
+├── context_build      加锁、重读历史、写入用户消息
+└── step               每一轮：从准备上下文到工具执行完
+    ├── context_build  拼 system prompt、历史和 tools
+    ├── llm            一次模型请求，耗时含失败的请求
+    ├── approval       等待用户确认，只有对有副作用的工具才有
+    └── tool           每次工具调用；被拒绝或没有执行的耗时为 0
+```
+
+- 每个 span 有 `kind`、`name`（`llm` 是模型名，`tool`、`approval` 是工具名，其余同 `kind`）、`started_at`、`offset_ms`、`duration_ms` 和 `status`（`ok` | `error` | `cancelled`）。
+- `api_turns.span_id` 指向对应的 `llm` span，`tool_calls.span_id` 指向对应的 `tool` span。模型生成的 `call_id` 只是工具调用的属性，不是 span 标识。
+- 正常结束、`max_tokens`、`max_turn_requests` 的根 span 是 `ok`，用户中断是 `cancelled`，故障是 `error`。
 
 ## 与命令行共用会话
 

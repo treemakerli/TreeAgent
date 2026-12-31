@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"math"
 	"os"
@@ -139,22 +140,22 @@ func TestRunUsageTimingAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	var runID, wallMs, approvalMs int64
-	var stop string
+	var traceID, stop string
+	var wallMs, approvalMs int64
 	var finishedAt sql.NullString
-	if err := db.QueryRow(`SELECT id, stop_reason, finished_at, wall_ms, approval_ms FROM runs`).
-		Scan(&runID, &stop, &finishedAt, &wallMs, &approvalMs); err != nil {
+	if err := db.QueryRow(`SELECT trace_id, stop_reason, finished_at, wall_ms, approval_ms FROM runs`).
+		Scan(&traceID, &stop, &finishedAt, &wallMs, &approvalMs); err != nil {
 		t.Fatal(err)
 	}
-	if stop != "end_turn" || !finishedAt.Valid || approvalMs < 15 || wallMs < approvalMs {
-		t.Fatalf("runs 记录不对: stop=%q finished=%v wall=%d approval=%d", stop, finishedAt, wallMs, approvalMs)
+	if traceID != out.TraceID || stop != "end_turn" || !finishedAt.Valid || approvalMs < 15 || wallMs < approvalMs {
+		t.Fatalf("runs 记录不对: trace=%q stop=%q finished=%v wall=%d approval=%d", traceID, stop, finishedAt, wallMs, approvalMs)
 	}
 
 	var turns, tools int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM api_turns WHERE run_id = ?`, runID).Scan(&turns); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM api_turns WHERE trace_id = ?`, out.TraceID).Scan(&turns); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.QueryRow(`SELECT COUNT(*) FROM tool_calls WHERE run_id = ?`, runID).Scan(&tools); err != nil {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM tool_calls WHERE trace_id = ?`, out.TraceID).Scan(&tools); err != nil {
 		t.Fatal(err)
 	}
 	if turns != 2 || tools != 1 {
@@ -162,7 +163,7 @@ func TestRunUsageTimingAndPersistence(t *testing.T) {
 	}
 	var ttftMs, reasoning int
 	var credit float64
-	if err := db.QueryRow(`SELECT ttft_ms, reasoning_tokens, credit FROM api_turns WHERE run_id = ? ORDER BY id LIMIT 1`, runID).
+	if err := db.QueryRow(`SELECT ttft_ms, reasoning_tokens, credit FROM api_turns WHERE trace_id = ? ORDER BY id LIMIT 1`, out.TraceID).
 		Scan(&ttftMs, &reasoning, &credit); err != nil {
 		t.Fatal(err)
 	}
@@ -171,9 +172,196 @@ func TestRunUsageTimingAndPersistence(t *testing.T) {
 	}
 }
 
+// spanRow 是从 spans 表读出来的一行。
+type spanRow struct {
+	ID       string
+	Parent   sql.NullString
+	Kind     string
+	Name     string
+	Offset   float64
+	Duration float64
+	Status   string
+}
+
+func spansOf(t *testing.T, db *sql.DB, traceID string) []spanRow {
+	t.Helper()
+	rows, err := db.Query(`SELECT span_id, parent_span_id, kind, name, offset_ms, duration_ms, status
+		FROM spans WHERE trace_id = ? ORDER BY offset_ms, id`, traceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var spans []spanRow
+	for rows.Next() {
+		var s spanRow
+		if err := rows.Scan(&s.ID, &s.Parent, &s.Kind, &s.Name, &s.Offset, &s.Duration, &s.Status); err != nil {
+			t.Fatal(err)
+		}
+		spans = append(spans, s)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return spans
+}
+
+func isHexID(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil
+}
+
+func TestRunSpansHierarchy(t *testing.T) {
+	s, path := newSessionAndPath(t)
+	c := &scripted{replies: []llm.Message{
+		assistant("", call("w", "write", `{"path":"a.txt","content":"hi"}`), call("r", "read", `{"path":"a.txt"}`)),
+		assistant("完成"),
+	}}
+	a := &Agent{Client: c, MaxSteps: 5, Hooks: Hooks{Approve: func(context.Context, llm.ToolCall) bool {
+		time.Sleep(20 * time.Millisecond)
+		return true
+	}}}
+	out, err := a.Run(context.Background(), s, "go")
+	if err != nil || out.Stop != EndTurn {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	if !isHexID(out.TraceID, 32) {
+		t.Fatalf("traceId = %q", out.TraceID)
+	}
+
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	spans := spansOf(t, db, out.TraceID)
+
+	counts := map[string]int{}
+	byID := map[string]spanRow{}
+	var root spanRow
+	for _, sp := range spans {
+		counts[sp.Kind]++
+		byID[sp.ID] = sp
+		if sp.Kind == "run" {
+			root = sp
+		}
+		if !isHexID(sp.ID, 16) {
+			t.Fatalf("span_id 格式不对: %+v", sp)
+		}
+	}
+	// 初始 context_build 一次，每轮各一个 step、context_build 和 llm；step 1 有一次确认和两次工具调用。
+	for kind, want := range map[string]int{"run": 1, "step": 2, "context_build": 3, "llm": 2, "approval": 1, "tool": 2} {
+		if counts[kind] != want {
+			t.Fatalf("%s span 数量 = %d，期望 %d: %+v", kind, counts[kind], want, spans)
+		}
+	}
+	if root.Parent.Valid || root.Offset != 0 || root.Status != "ok" {
+		t.Fatalf("根 span = %+v", root)
+	}
+
+	// step 挂在根下，其余 span 挂在某个 step 下，且不超出上层 span 的时间范围。
+	steps := map[string]bool{}
+	for _, sp := range spans {
+		if sp.Kind == "step" {
+			steps[sp.ID] = true
+			if sp.Parent.String != root.ID {
+				t.Fatalf("step 的 parent = %v", sp.Parent)
+			}
+		}
+	}
+	for _, sp := range spans {
+		if sp.Kind == "run" {
+			continue
+		}
+		if sp.Kind != "step" && !steps[sp.Parent.String] {
+			// 初始的 context_build 直接挂在根 span 下，其余都挂在某个 step 下。
+			if sp.Kind != "context_build" || sp.Parent.String != root.ID {
+				t.Fatalf("%s span 的 parent %v 不是 step: %+v", sp.Kind, sp.Parent, sp)
+			}
+		}
+		parent, ok := byID[sp.Parent.String]
+		if !ok {
+			t.Fatalf("%s span 的 parent %q 不存在", sp.Kind, sp.Parent.String)
+		}
+		if sp.Offset < parent.Offset-0.001 || sp.Offset+sp.Duration > parent.Offset+parent.Duration+0.01 {
+			t.Fatalf("%s span 超出 parent 的范围: %+v, parent %+v", sp.Kind, sp, parent)
+		}
+	}
+
+	for _, sp := range spans {
+		switch sp.Kind {
+		case "llm":
+			if sp.Name != "m" || sp.Status != "ok" || sp.Duration <= 0 {
+				t.Fatalf("llm span = %+v", sp)
+			}
+		case "approval":
+			if sp.Name != "write" || sp.Status != "ok" || sp.Duration < 20 {
+				t.Fatalf("approval span = %+v", sp)
+			}
+		case "tool":
+			if (sp.Name != "write" && sp.Name != "read") || sp.Status != "ok" {
+				t.Fatalf("tool span = %+v", sp)
+			}
+		}
+	}
+
+	// api_turns 指向 llm span，tool_calls 指向 tool span。
+	spanIDs := func(query string) []string {
+		rows, err := db.Query(query, out.TraceID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return ids
+	}
+	if ids := spanIDs(`SELECT span_id FROM api_turns WHERE trace_id = ? ORDER BY id`); len(ids) != 2 ||
+		byID[ids[0]].Kind != "llm" || byID[ids[1]].Kind != "llm" || ids[0] == ids[1] {
+		t.Fatalf("api_turns.span_id = %v", ids)
+	}
+	if ids := spanIDs(`SELECT span_id FROM tool_calls WHERE trace_id = ? ORDER BY id`); len(ids) != 2 ||
+		byID[ids[0]].Kind != "tool" || byID[ids[1]].Kind != "tool" || ids[0] == ids[1] {
+		t.Fatalf("tool_calls.span_id = %v", ids)
+	}
+}
+
+func TestCancelledRunRecordsSpanStatus(t *testing.T) {
+	s, path := newSessionAndPath(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	out, err := (&Agent{Client: cancelling{cancel}, MaxSteps: 5}).Run(ctx, s, "go")
+	if err != nil || out.Stop != Cancelled {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	statuses := map[string]string{}
+	for _, sp := range spansOf(t, db, out.TraceID) {
+		statuses[sp.Kind] = sp.Status
+	}
+	if statuses["run"] != "cancelled" || statuses["step"] != "cancelled" || statuses["llm"] != "cancelled" || statuses["context_build"] != "ok" {
+		t.Fatalf("statuses = %v", statuses)
+	}
+}
+
 func TestFailedRunIsStillRecorded(t *testing.T) {
 	s, path := newSessionAndPath(t)
-	if _, err := (&Agent{Client: &scripted{}, MaxSteps: 5}).Run(context.Background(), s, "go"); err == nil {
+	out, err := (&Agent{Client: &scripted{}, MaxSteps: 5}).Run(context.Background(), s, "go")
+	if err == nil {
 		t.Fatal("应报错")
 	}
 	db, err := sql.Open("sqlite", path)
@@ -181,22 +369,32 @@ func TestFailedRunIsStillRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	var stop string
+	var traceID, stop string
 	var finishedAt sql.NullString
-	if err := db.QueryRow(`SELECT stop_reason, finished_at FROM runs`).Scan(&stop, &finishedAt); err != nil {
+	if err := db.QueryRow(`SELECT trace_id, stop_reason, finished_at FROM runs`).
+		Scan(&traceID, &stop, &finishedAt); err != nil {
 		t.Fatal(err)
 	}
-	if stop != "error" || !finishedAt.Valid {
-		t.Fatalf("stop=%q finished=%v", stop, finishedAt)
+	if traceID != out.TraceID || stop != "error" || !finishedAt.Valid {
+		t.Fatalf("trace=%q stop=%q finished=%v", traceID, stop, finishedAt)
+	}
+	// 故障时根、step、llm 三个 span 都是 error。
+	statuses := map[string]string{}
+	for _, sp := range spansOf(t, db, out.TraceID) {
+		statuses[sp.Kind] = sp.Status
+	}
+	if statuses["run"] != "error" || statuses["step"] != "error" || statuses["llm"] != "error" || statuses["context_build"] != "ok" {
+		t.Fatalf("statuses = %v", statuses)
 	}
 }
 
 func TestSideEffectsNeedApproval(t *testing.T) {
-	s := newSession(t)
+	s, path := newSessionAndPath(t)
 	c := &scripted{replies: []llm.Message{
 		assistant("", call("w", "write", `{"path":"a.txt","content":"hi"}`)), assistant("好"),
 	}}
-	if _, err := (&Agent{Client: c, MaxSteps: 5}).Run(context.Background(), s, "go"); err != nil {
+	out, err := (&Agent{Client: c, MaxSteps: 5}).Run(context.Background(), s, "go")
+	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(s.Meta.CWD, "a.txt")); !os.IsNotExist(err) {
@@ -204,6 +402,20 @@ func TestSideEffectsNeedApproval(t *testing.T) {
 	}
 	if got := s.Messages[2].Content; !strings.Contains(got, "declined") {
 		t.Fatalf("%q", got)
+	}
+	// 被拒绝的工具没有执行：tool span 耗时为 0，approval 和 tool 都是 error。
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, sp := range spansOf(t, db, out.TraceID) {
+		if (sp.Kind == "approval" || sp.Kind == "tool") && sp.Status != "error" {
+			t.Fatalf("被拒绝调用的 %s span = %+v", sp.Kind, sp)
+		}
+		if sp.Kind == "tool" && sp.Duration != 0 {
+			t.Fatalf("未执行的 tool span 耗时应为 0: %+v", sp)
+		}
 	}
 }
 
