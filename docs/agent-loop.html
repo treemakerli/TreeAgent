@@ -246,11 +246,11 @@ footer { margin-top: 64px; padding-top: 22px; border-top: 1px solid var(--line);
   <header class="hero">
     <p class="eyebrow">TreeAgent · Go · SQLite</p>
     <h1>一个最小 coding agent<br>是怎么跑起来的</h1>
-    <p class="lead">读代码前先看这张地图。约 1,500 行 Go 代码，核心只有一个循环、四个工具和四张 SQLite 表，其余都是围绕这个循环的工程细节。</p>
+    <p class="lead">读代码前先看这张地图。约 7,400 行 Go 代码，核心只有一个循环、四个工具和 SQLite 会话库，其余是围绕这个循环的工程细节：多 provider 配置、ACP 图形客户端、单轮统计。</p>
     <p class="hero-cmd"><b>$</b> ./treeagent -C ~/some/repo -p "修好失败的测试"</p>
     <div class="stats">
-      <div class="stat"><div class="num">1,496</div><div class="lbl">Go 代码行数，不含测试</div></div>
-      <div class="stat"><div class="num">535</div><div class="lbl">测试代码行数</div></div>
+      <div class="stat"><div class="num">7,440</div><div class="lbl">Go 代码行数，不含测试</div></div>
+      <div class="stat"><div class="num">3,367</div><div class="lbl">测试代码行数</div></div>
       <div class="stat"><div class="num">4</div><div class="lbl">工具：read / write / edit / bash</div></div>
       <div class="stat"><div class="num">1</div><div class="lbl">直接依赖：SQLite 驱动</div></div>
     </div>
@@ -273,7 +273,7 @@ footer { margin-top: 64px; padding-top: 22px; border-top: 1px solid var(--line);
   <!-- ============ 02 ARCH ============ -->
   <section id="arch">
     <h2><span class="sec-no">02</span>全局架构</h2>
-    <p>六个包，依赖方向是单向的。最核心的一层只有 <code>agent.go</code> 的 <code>Run</code>，它只认 <code>llm.Client</code> 这个接口，不关心背后是谁。正式运行时传入真的 HTTP 客户端，测试时传入一个返回预设回复的假客户端，所以测试不用联网。</p>
+    <p>七个包，依赖方向是单向的。最核心的一层只有 <code>agent.go</code> 的 <code>Run</code>，它只认 <code>llm.Client</code> 这个接口，不关心背后是谁。正式运行时传入按 provider 分发的 <code>llm.Router</code>，测试时传入一个返回预设回复的假客户端，所以测试不用联网；图形客户端走 <code>internal/acp</code>，把同样的循环包进 JSON-RPC。</p>
 
     <svg class="arch" viewBox="0 0 680 300" role="img" aria-label="TreeAgent 包依赖与调用关系图">
       <defs>
@@ -301,13 +301,13 @@ footer { margin-top: 64px; padding-top: 22px; border-top: 1px solid var(--line);
 
       <rect class="box" x="486" y="100" width="170" height="46" rx="10"/>
       <text x="571" y="119" text-anchor="middle" font-size="13.5" font-weight="600">config.go</text>
-      <text class="t2" x="571" y="135" text-anchor="middle">env / 文件 0600</text>
+      <text class="t2" x="571" y="135" text-anchor="middle">config.json · 别名 / 密钥</text>
       <path class="arr" d="M450 35 C 530 35, 571 55, 571 96"/>
       <text class="lbl" x="556" y="50">Load()</text>
 
       <rect class="box" x="20" y="196" width="190" height="46" rx="10"/>
       <text x="115" y="215" text-anchor="middle" font-size="13.5" font-weight="600">llm · openai.go</text>
-      <text class="t2" x="115" y="231" text-anchor="middle">SSE 解析 · 重试 · 超时</text>
+      <text class="t2" x="115" y="231" text-anchor="middle">provider 路由 · SSE · 重试</text>
 
       <rect class="box" x="245" y="196" width="190" height="46" rx="10"/>
       <text x="340" y="215" text-anchor="middle" font-size="13.5" font-weight="600">tools · bash.go</text>
@@ -315,7 +315,7 @@ footer { margin-top: 64px; padding-top: 22px; border-top: 1px solid var(--line);
 
       <rect class="box" x="470" y="196" width="190" height="46" rx="10"/>
       <text x="565" y="215" text-anchor="middle" font-size="13.5" font-weight="600">internal/session</text>
-      <text class="t2" x="565" y="231" text-anchor="middle">SQLite · 四张表</text>
+      <text class="t2" x="565" y="231" text-anchor="middle">SQLite · 会话库</text>
 
       <line class="dash" x1="115" y1="242" x2="115" y2="258"/>
       <line class="dash" x1="340" y1="242" x2="340" y2="258"/>
@@ -328,15 +328,16 @@ footer { margin-top: 64px; padding-top: 22px; border-top: 1px solid var(--line);
     <div class="table-wrap"><table>
       <thead><tr><th>路径</th><th>行数</th><th>职责</th><th>它调谁</th></tr></thead>
       <tbody>
-        <tr><td><code>main.go</code></td><td>314</td><td>命令行参数、REPL、执行前确认、终端输出</td><td>agent · llm · session · tools · config</td></tr>
-        <tr><td><code>internal/agent</code></td><td>190</td><td>主循环、system prompt、Hooks 接口</td><td>llm(接口) · tools · session</td></tr>
-        <tr><td><code>internal/tools</code></td><td>373</td><td>工具声明与四个工具的实现</td><td>llm(类型) · config</td></tr>
-        <tr><td><code>internal/llm</code></td><td>262</td><td>消息/请求类型 + OpenAI 兼容的 SSE 客户端</td><td>仅标准库</td></tr>
-        <tr><td><code>internal/session</code></td><td>257</td><td>会话的创建、追加、恢复，另有 57 行 <code>schema.sql</code></td><td>llm(类型) · SQLite 驱动</td></tr>
-        <tr><td><code>internal/config</code></td><td>100</td><td>加载 key / base URL / 模型名</td><td>仅标准库</td></tr>
+        <tr><td><code>main.go</code></td><td>612</td><td>命令行参数、子命令（models / key）、REPL、执行前确认、终端输出</td><td>agent · acp · llm · session · tools · config</td></tr>
+        <tr><td><code>internal/agent</code></td><td>437</td><td>主循环、system prompt、模型快照与参数透传、Hooks 接口</td><td>llm(接口) · tools · session</td></tr>
+        <tr><td><code>internal/acp</code></td><td>1,412</td><td>图形客户端协议：ACP server、configOptions、<code>_treeagent/*</code> 扩展方法</td><td>agent · session · config · llm</td></tr>
+        <tr><td><code>internal/tools</code></td><td>381</td><td>工具声明与四个工具的实现</td><td>llm(类型) · config</td></tr>
+        <tr><td><code>internal/llm</code></td><td>440</td><td>消息/请求类型、OpenAI 兼容 SSE 客户端、按 provider 分发的 Router</td><td>仅标准库</td></tr>
+        <tr><td><code>internal/session</code></td><td>668</td><td>会话的创建、追加、恢复、切换模型快照；另有 <code>schema.sql</code></td><td>llm(类型) · SQLite 驱动</td></tr>
+        <tr><td><code>internal/config</code></td><td>401</td><td>config.json 读写：模型别名表、密钥、内置 provider 表、校验与权限</td><td>仅标准库</td></tr>
       </tbody>
     </table></div>
-    <p style="font-size:13px;color:var(--muted)">注：<code>tools</code> 里还有一处 <code>config.EnvAPIKey</code>，用来在 bash 子进程环境里剔除密钥。</p>
+    <p style="font-size:13px;color:var(--muted)">注：<code>tools</code> 里还有一处 <code>config.KeyEnvNames()</code>，返回所有内置接口的密钥环境变量名（<code>COPILOT_API_KEY</code>、<code>DEEPSEEK_API_KEY</code>），用来在 bash 子进程环境里全部剔除。</p>
   </section>
 
   <!-- ============ 03 LOOP ============ -->
@@ -440,7 +441,7 @@ footer { margin-top: 64px; padding-top: 22px; border-top: 1px solid var(--line);
           <li><code>WaitDelay</code> 1 秒：后台进程占着管道时，bash 退出后不会卡住。</li>
           <li>退出码非 0 <strong>不算</strong>工具错误，作为正常信息交给模型判断。</li>
           <li>stdout / stderr 各最多 16,000 字节，保留头尾、中间标注省略量。</li>
-          <li>子进程环境剔除 <code>TREEAGENT_API_KEY</code>，防止 <code>env</code> 之类命令泄漏。</li>
+          <li>子进程环境剔除各接口的密钥环境变量（<code>COPILOT_API_KEY</code>、<code>DEEPSEEK_API_KEY</code>），防止 <code>env</code> 之类命令泄漏。</li>
         </ul>
       </div>
     </div>
@@ -489,6 +490,8 @@ err := cmd.Run()</code></pre>
 }</code></pre>
     </figure>
 
+    <p>实际运行时传给主循环的是 <code>llm.Router</code>：<code>Request</code> 里的 <code>Provider</code> 由 agent 从会话的 <code>provider/model</code> 快照拆出，Router 按它查 config.json 里的地址和密钥，分发给对应的 <code>OpenAI</code> 客户端并缓存；每次请求前重新查配置，改了 key 不用重启进程。</p>
+
     <h3>为什么自己解析 SSE</h3>
     <ul>
       <li><strong>只支持流式</strong>：使用的网关强制 <code>stream: true</code>，并且 <code>tool_calls</code> 的参数会按 <code>index</code> 切成多个分片陆续到达，流结束时才能拼出完整 JSON。</li>
@@ -525,26 +528,33 @@ err := cmd.Run()</code></pre>
       </tbody>
     </table></div>
 
-    <p>文本通过 <code>onText</code> 回调边到边打印；<code>Response</code> 里保留 <code>Message</code>（含完整 <code>ToolCalls</code>）、<code>FinishReason</code> 和 <code>Usage</code>，供主循环保存和统计。</p>
+    <p>文本通过 <code>onText</code> 回调边到边打印；<code>Response</code> 里保留 <code>Message</code>（含完整 <code>ToolCalls</code> 和 <code>ReasoningContent</code>）、<code>FinishReason</code> 和 <code>Usage</code>，供主循环保存和统计。</p>
+
+    <h3>多 provider 与思考内容</h3>
+    <ul>
+      <li><strong>请求字段</strong>：<code>Request.Provider</code> 带 <code>json:"-"</code>，只用于 Router 分发，不发给接口；模型别名里显式配了 <code>thinking</code> / <code>effort</code> 时才发 <code>thinking</code>、<code>reasoning_effort</code>，没配就不出现在请求里；<code>thinking=disabled</code> 时不发 <code>reasoning_effort</code>。</li>
+      <li><strong>reasoning_content</strong>：流式响应里的 <code>delta.reasoning_content</code> 按块累计到 <code>Response.Message.ReasoningContent</code>，不打印到终端；带工具调用的 assistant 消息在下一轮必须原样回传（DeepSeek 等接口要求），否则会返回 400。</li>
+      <li><strong>模型名</strong>：发给接口的是会话快照 <code>provider/model</code> 里斜杠后的模型名，只按第一个斜杠拆，模型名本身可以带斜杠。</li>
+    </ul>
   </section>
 
   <!-- ============ 06 SESSION ============ -->
   <section id="session">
     <h2><span class="sec-no">06</span>会话存储</h2>
-    <p>所有会话都存在一个 SQLite 文件里：<code>~/.treeagent/treeagent.db</code>，只有你自己可读写。里面有四张表：</p>
+    <p>所有会话都存在一个 SQLite 文件里：<code>~/.treeagent/treeagent.db</code>，只有你自己可读写。核心是下面图里的四张表；另外 <code>runs</code> 和 <code>spans</code> 记录每次任务和耗时单元（只写不读，见 <code>schema.sql</code>）。</p>
 
     <svg class="arch" viewBox="0 0 680 236" role="img" aria-label="四张表的关系：一个会话有多条消息，一条 assistant 消息对应一次模型请求和零到多次工具调用">
       <rect class="box agent" x="16" y="62" width="180" height="92" rx="10"/>
       <text x="106" y="84" text-anchor="middle" font-size="13.5" font-weight="600">sessions</text>
       <text class="t2" x="106" y="104" text-anchor="middle">一次会话一行</text>
-      <text class="t2" x="106" y="121" text-anchor="middle">标题 · 模型 · 工作目录</text>
-      <text class="t2" x="106" y="138" text-anchor="middle">system prompt</text>
+      <text class="t2" x="106" y="121" text-anchor="middle">标题 · 模型与参数快照</text>
+      <text class="t2" x="106" y="138" text-anchor="middle">工作目录 · system prompt</text>
 
       <rect class="box agent" x="252" y="62" width="180" height="92" rx="10"/>
       <text x="342" y="84" text-anchor="middle" font-size="13.5" font-weight="600">messages</text>
       <text class="t2" x="342" y="104" text-anchor="middle">一条消息一行</text>
       <text class="t2" x="342" y="121" text-anchor="middle">seq · role · content</text>
-      <text class="t2" x="342" y="138" text-anchor="middle">tool_calls · tool_call_id</text>
+      <text class="t2" x="342" y="138" text-anchor="middle">reasoning · tool_calls · call_id</text>
 
       <rect class="box" x="488" y="14" width="180" height="80" rx="10"/>
       <text x="578" y="36" text-anchor="middle" font-size="13.5" font-weight="600">tool_calls</text>
@@ -586,29 +596,33 @@ err := cmd.Run()</code></pre>
       </tbody>
     </table></div>
     <p>为了好读，表里的 <code>tool_calls</code> 只写了工具名，实际存的是包含 ID、名字和参数的 JSON 数组。按 <code>seq</code> 读出这些行，前面加上 <code>sessions</code> 里的 system prompt，就是下一次请求的 <code>messages</code>。</p>
+    <p>推理模型返回的思考内容存在 <code>reasoning_content</code> 列（只有 assistant 消息有值），和正文一样原样保存、原样回传；普通模型不返回时为空，不参与序列化。</p>
 
     <figure class="code">
       <div class="code-head">internal/session/schema.sql · messages 表</div>
 <pre><code>CREATE TABLE IF NOT EXISTS messages (
   -- 对话历史，一条消息一行。按 seq 读出来就是下次发给模型的 messages 数组
-  id           INTEGER PRIMARY KEY,
-  session_id   TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-  seq          INTEGER NOT NULL,   -- 会话内的顺序，从 1 开始
-  role         TEXT NOT NULL,      -- user | assistant | tool
-  content      TEXT NOT NULL,      -- 正文。role=tool 时是工具输出
-  tool_calls   TEXT,               -- 仅 assistant：请求调用的工具，JSON 数组
-  tool_call_id TEXT,               -- 仅 tool：回答的是哪个调用
-  created_at   TEXT NOT NULL,
+  id                INTEGER PRIMARY KEY,
+  session_id        TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  seq               INTEGER NOT NULL,   -- 会话内的顺序，从 1 开始
+  role              TEXT NOT NULL,      -- user | assistant | tool
+  content           TEXT NOT NULL,      -- 正文。role=tool 时是工具输出
+  reasoning_content TEXT,               -- 仅 assistant：推理模型的思考内容，后续请求原样回传
+  tool_calls        TEXT,               -- 仅 assistant：请求调用的工具，JSON 数组
+  tool_call_id      TEXT,               -- 仅 tool：回答的是哪个调用
+  created_at        TEXT NOT NULL,
   UNIQUE (session_id, seq)
 );</code></pre>
     </figure>
 
+    <p><code>sessions</code> 里除了模型快照 <code>model</code>（<code>provider/model</code>），还有 <code>model_params</code>（JSON，如 <code>{"thinking":"enabled","effort":"high"}</code>）。新建会话时写入，切换模型时更新；恢复旧会话沿用快照，不受之后改别名或默认模型影响。旧库缺少这些列时，打开会话会直接报错并提示删掉旧库重开。</p>
+
     <h3>哪些东西没有存</h3>
     <ul>
-      <li><strong>API key 和接口地址</strong>：只在配置文件或环境变量里。</li>
+      <li><strong>API key、接口地址和模型别名表</strong>：只在 <code>~/.treeagent/config.json</code> 或环境变量里；会话只记录解析后的模型快照。</li>
       <li><strong>每次请求的完整 JSON</strong>：它基本就是 system prompt 加之前的消息，每轮都存会重复很多遍。</li>
       <li><strong>工具声明</strong>：写在代码的 <code>tools.Specs()</code> 里，恢复旧会话时用的是当前版本。</li>
-      <li><strong>模型的思考过程</strong>：接口如果单独返回思考内容，解析时会忽略。</li>
+      <li><strong>上下文压缩或摘要</strong>：没有做，历史（包含 <code>reasoning_content</code>）原样保存并每轮重发。</li>
     </ul>
 
     <h3>怎么保证不存坏</h3>
@@ -650,33 +664,52 @@ sqlite3 -box ~/.treeagent/treeagent.db "SELECT message_id, prompt_tokens, comple
   <!-- ============ 07 CONFIG ============ -->
   <section id="config">
     <h2><span class="sec-no">07</span>配置与安全</h2>
-    <p>三个配置项，缺一不可：</p>
-    <div class="table-wrap"><table>
-      <thead><tr><th>变量</th><th>含义</th><th>备注</th></tr></thead>
-      <tbody>
-        <tr><td><code>TREEAGENT_API_KEY</code></td><td>接口密钥</td><td>没有对应的启动参数，避免留在 shell 历史里</td></tr>
-        <tr><td><code>TREEAGENT_BASE_URL</code></td><td>接口前缀</td><td>程序自动拼 <code>/chat/completions</code></td></tr>
-        <tr><td><code>TREEAGENT_MODEL</code></td><td>默认模型</td><td>启动参数 <code>-model</code> 可覆盖；恢复旧会话时沿用会话里的模型</td></tr>
-      </tbody>
-    </table></div>
-
-    <p>优先级：<strong><code>-model</code> 参数 &gt; 环境变量 &gt; <code>~/.treeagent/env</code></strong>。配置文件在仓库之外，且必须权限 600，否则程序拒绝启动。</p>
+    <p>配置只有一个文件：<code>~/.treeagent/config.json</code>。首次运行自动创建，权限必须是 <code>0600</code>（<code>chmod 600 ~/.treeagent/config.json</code>），权限过宽时程序拒绝启动。</p>
 
     <figure class="code">
-      <div class="code-head">internal/config/config.go · 优先级与权限检查</div>
-<pre><code>get := func(key string) string {
-    if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-        return v
-    }
-    return values[key]   // 文件里的值只在这个函数里用，不写回进程环境
-}
-...
-if info.Mode().Perm()&amp;0o077 != 0 {
-    return nil, fmt.Errorf("%s 含密钥但其他用户可访问，请执行 chmod 600 %s", path, path)
+      <div class="code-head">~/.treeagent/config.json</div>
+<pre><code>{
+  "default_model": "default",
+  "models": {
+    "default": { "provider": "copilot", "model": "deepseek-v4.1-flash-ioa" },
+    "deepseek": { "provider": "deepseek", "model": "deepseek-flash", "thinking": "enabled" }
+  },
+  "keys": {
+    "copilot": "...",
+    "deepseek": "..."
+  }
 }</code></pre>
     </figure>
 
-    <div class="note warn"><b>安全边界要心里有数</b>没有沙箱。工具以当前用户的权限运行，可以访问工作目录以外的文件，也包括 <code>~/.treeagent/env</code>。bash 剔除 <code>TREEAGENT_API_KEY</code> 只能防止子进程“被动继承”，阻止不了模型主动执行 <code>cat ~/.treeagent/env</code>。所以 <code>-y</code>（跳过全部确认）只在信任的目录和任务里用。</div>
+    <p>内置两个接口，地址写死在代码里，暂时不能新增：</p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>provider</th><th>地址</th><th>密钥环境变量</th><th>thinking / effort</th></tr></thead>
+      <tbody>
+        <tr><td><code>copilot</code></td><td><code>https://copilot.tencent.com/v2</code></td><td><code>COPILOT_API_KEY</code></td><td>不支持</td></tr>
+        <tr><td><code>deepseek</code></td><td><code>https://api.deepseek.com</code></td><td><code>DEEPSEEK_API_KEY</code></td><td>支持</td></tr>
+      </tbody>
+    </table></div>
+
+    <ul>
+      <li><strong>models 是模型别名表</strong>：条目是 <code>{"provider", "model", "thinking"?, "effort"?}</code>。<code>thinking</code> 取 <code>enabled</code> / <code>disabled</code>，<code>effort</code> 取 <code>low</code> / <code>high</code> / <code>max</code>，留空表示用接口默认值；只有支持推理的接口（如 <code>deepseek</code>）能配，<code>thinking=disabled</code> 时不能带 <code>effort</code>。</li>
+      <li><strong>default_model</strong> 指向默认使用的别名，省略时按 <code>default</code>；当前默认指向的别名不能删。</li>
+      <li><strong>-model 只认别名</strong>：不传用 <code>default_model</code>，恢复旧会话沿用它自己的快照；<code>treeagent acp</code> 模式下不能用 <code>-model</code>。</li>
+      <li><strong>密钥优先级</strong>：固定环境变量 &gt; <code>config.json</code> 的 <code>keys.&lt;provider&gt;</code>；<code>key list</code> 只显示来源，不回显明文。</li>
+      <li><strong>请求时才读配置</strong>：Router 每次请求前重新读 config.json，改了 key 或别名不用重启进程；会话里保存的模型快照和参数从下一轮任务开始生效。</li>
+    </ul>
+
+    <figure class="code">
+      <div class="code-head">internal/config/config.go · 权限检查与校验</div>
+<pre><code>if info.Mode().Perm()&amp;0o077 != 0 {
+    return nil, fmt.Errorf("%s 含密钥但其他用户可访问，请执行 chmod 600 %s", path, path)
+}
+...
+// models 不能为空；别名不含 / 或空白；provider 必须是内置的；
+// thinking / effort 取值合法；非推理接口不能配 thinking / effort；
+// default_model 必须指向存在的别名；keys 里的空值会被删掉</code></pre>
+    </figure>
+
+    <div class="note warn"><b>安全边界要心里有数</b>没有沙箱。工具以当前用户的权限运行，可以访问工作目录以外的文件，也包括 <code>~/.treeagent/config.json</code>。bash 剔除各接口的密钥环境变量（<code>COPILOT_API_KEY</code>、<code>DEEPSEEK_API_KEY</code>）只能防止子进程“被动继承”，阻止不了模型主动执行 <code>cat ~/.treeagent/config.json</code>。所以 <code>-y</code>（跳过全部确认）只在信任的目录和任务里用。</div>
 
     <p>审批流程在 <code>main.go</code>：需要确认的工具会先打印<strong>完整改动</strong>（write 显示全部内容，edit 显示 <code>-</code>/<code>+</code> 前后文本，bash 显示完整命令），并且把不可打印字符转义成 <code>\uXXXX</code>——防止终端转义序列覆盖屏幕、伪装真实命令。默认拒绝，只有输入 <code>y</code> 或 <code>yes</code> 才执行。</p>
   </section>
@@ -691,10 +724,16 @@ if info.Mode().Perm()&amp;0o077 != 0 {
         <tr><td><code>-p "任务"</code></td><td>执行一个任务后退出</td></tr>
         <tr><td><code>-s &lt;ID&gt;</code></td><td>恢复历史会话，沿用原来的 cwd 和模型</td></tr>
         <tr><td><code>sessions</code></td><td>列出历史会话（ID、时间、目录、标题）</td></tr>
+        <tr><td><code>models list</code></td><td>查看模型别名，标出默认模型</td></tr>
+        <tr><td><code>models set &lt;别名&gt; --provider &lt;接口&gt; --model &lt;模型名&gt; [--thinking enabled|disabled] [--effort low|high|max]</code></td><td>新增或覆盖模型别名</td></tr>
+        <tr><td><code>models rm &lt;别名&gt;</code> / <code>models default [别名]</code></td><td>删除别名 / 查看或修改默认模型</td></tr>
+        <tr><td><code>key list</code></td><td>查看各接口的 key 是否已设置（只显示来源，不回显明文）</td></tr>
+        <tr><td><code>key set &lt;接口&gt; [key]</code></td><td>设置或删除 key；不传 key 时从标准输入读一行，不留在 shell 历史里</td></tr>
         <tr><td><code>-C dir</code></td><td>指定工作目录，默认当前目录</td></tr>
-        <tr><td><code>-model name</code></td><td>覆盖配置文件里的模型</td></tr>
+        <tr><td><code>-model 别名</code></td><td>用指定模型别名，不传用 <code>default_model</code>；<code>acp</code> 模式下不能用</td></tr>
         <tr><td><code>-max-steps N</code></td><td>单个任务最多请求模型几次，默认 20</td></tr>
         <tr><td><code>-y</code></td><td>跳过所有执行前确认（write / edit / bash）</td></tr>
+        <tr><td><code>acp</code></td><td>启动 ACP 模式供图形客户端调用（参数由客户端传），协议见 <code>docs/protocol.md</code></td></tr>
       </tbody>
     </table></div>
 
@@ -713,11 +752,13 @@ if info.Mode().Perm()&amp;0o077 != 0 {
     <div class="table-wrap"><table>
       <thead><tr><th>包</th><th>行数</th><th>覆盖的场景</th></tr></thead>
       <tbody>
-        <tr><td><code>tools</code></td><td>120</td><td>schema 是合法 JSON；read 分页、越界、列目录；write 空内容与缺 <code>content</code>；edit 不猜且 <code>$1</code> 按字面替换；bash 退出码、超时杀子进程、后台进程不挂起、输出截断、密钥不进子进程环境</td></tr>
-        <tr><td><code>llm</code></td><td>103</td><td>并行 tool_calls 分片拼接；只对 5xx 重试、4xx 不重试；无结束标记的截断流报错；空闲超时</td></tr>
-        <tr><td><code>agent</code></td><td>139</td><td>工具结果回传后的消息顺序（system,user,assistant,tool,tool）；未批准不执行；坏参数不污染历史；步数上限；中断与崩溃恢复</td></tr>
-        <tr><td><code>session</code></td><td>121</td><td>关闭再打开后内容一致；写入失败不留半截数据；多个连接同时写不冲突；库文件权限 0600；会话不存在时报错</td></tr>
-        <tr><td><code>config</code></td><td>52</td><td>环境变量覆盖文件；文件值不写进进程环境；缺配置与权限过宽报错</td></tr>
+        <tr><td><code>tools</code></td><td>122</td><td>schema 是合法 JSON；read 分页、越界、列目录；write 空内容与缺 <code>content</code>；edit 不猜且 <code>$1</code> 按字面替换；bash 退出码、超时杀子进程、后台进程不挂起、输出截断、各接口密钥环境变量不进子进程环境</td></tr>
+        <tr><td><code>llm</code></td><td>426</td><td>并行 tool_calls 分片拼接；只对 5xx 重试、4xx 不重试；无结束标记的截断流报错；空闲超时；<code>reasoning_content</code> 累计与回传字段；按 provider 分发、改 key 立即生效、并发安全</td></tr>
+        <tr><td><code>agent</code></td><td>595</td><td>工具结果回传后的消息顺序（system,user,assistant,tool,tool）；未批准不执行；坏参数不污染历史；步数上限；中断与崩溃恢复；模型快照与参数透传；跨步回传 <code>reasoning_content</code></td></tr>
+        <tr><td><code>session</code></td><td>502</td><td>关闭再打开后内容一致；写入失败不留半截数据；多个连接同时写不冲突；库文件权限 0600；会话不存在时报错；<code>reasoning_content</code> 与 <code>model_params</code> 往返；旧库缺列拒绝打开</td></tr>
+        <tr><td><code>config</code></td><td>338</td><td>默认配置生成；权限过宽报错；别名增删改与各种非法配置校验；密钥优先级与来源；<code>-model</code> 只认别名或 <code>provider/model</code> 快照</td></tr>
+        <tr><td><code>acp</code></td><td>1,106</td><td>initialize / session/new / prompt / load / cancel；<code>configOptions</code>、<code>session/set_config_option</code>、<code>config_option_update</code>；<code>_treeagent/models|keys/*</code> 扩展方法；密钥不返回明文</td></tr>
+        <tr><td><code>main</code></td><td>278</td><td>命令行参数互斥；<code>models</code> / <code>key</code> 子命令输出</td></tr>
       </tbody>
     </table></div>
     <figure class="code">
@@ -736,7 +777,7 @@ if info.Mode().Perm()&amp;0o077 != 0 {
       <div class="lesson"><div class="no">03</div><h4>工具是纯函数</h4><p><code>Execute(ctx, cwd, name, args) → Result</code>，无隐藏状态、无全局变量；错误也是返回值，所以好测。</p></div>
       <div class="lesson"><div class="no">04</div><h4>宁可失败不猜</h4><p>edit 不模糊匹配；流缺结束标记不执行半个参数；坏 JSON 不进历史。把歧义交回给模型，而不是替它做决定。</p></div>
       <div class="lesson"><div class="no">05</div><h4>为真实故障设计</h4><p>超时杀整组进程、事务写入、补悬空调用、空闲计时器、密钥不进子进程——这些都不在“正常流程”里，却决定它能不能日常用。</p></div>
-      <div class="lesson"><div class="no">06</div><h4>与 TS 原版对照</h4><p>同样是“循环 + 四工具”。差异在工程取舍：流式 SSE 替非流式、OpenAI 兼容替 Gemini、手写客户端替官方 SDK。两边都用 SQLite 四张表，但这里把消息拆成了列，也不保存每次请求的完整 JSON。</p></div>
+      <div class="lesson"><div class="no">06</div><h4>与 TS 原版对照</h4><p>同样是“循环 + 四工具”。差异在工程取舍：流式 SSE 替非流式、OpenAI 兼容替 Gemini、手写客户端替官方 SDK。两边都用 SQLite 存会话，但这里把消息拆成了列，也不保存每次请求的完整 JSON。</p></div>
     </div>
   </section>
 
@@ -751,7 +792,7 @@ if info.Mode().Perm()&amp;0o077 != 0 {
         <tr><td>工具串行执行</td><td>同一轮多个 tool_calls 只能一个个来</td><td>只读工具并行，写类仍串行</td></tr>
         <tr><td>任务只能单行输入</td><td>粘贴多行会被拆成多次输入</td><td>多行输入模式、<code>-f</code> 从文件读 prompt</td></tr>
         <tr><td>没有 <code>/goal</code> 与子 agent</td><td>长任务到步数上限要人工说“继续”</td><td>带评估器的目标循环、token 预算、子任务委派</td></tr>
-        <tr><td>只支持 OpenAI 兼容格式</td><td>换别的协议要重写解析和消息类型</td><td>保留 <code>llm.Client</code>，增加其他 provider 实现</td></tr>
+        <tr><td>只内置两个 OpenAI 兼容接口</td><td>provider 只有 <code>copilot</code> / <code>deepseek</code>，地址写死；换别家或加接口要改代码</td><td>保留 <code>llm.Client</code> 和 Router，把 provider 表外置成可配置/插件</td></tr>
       </tbody>
     </table></div>
   </section>
@@ -766,14 +807,15 @@ if info.Mode().Perm()&amp;0o077 != 0 {
       <li><b>internal/tools/tools.go 的 Specs() 和四个函数</b>先看模型拿到的说明书，再看实现为什么这么严格。</li>
       <li><b>internal/session/schema.sql，再看 session.go 的 save()</b>先从表结构弄清存了什么，再看一条消息怎么在事务里写进去。</li>
       <li><b>internal/llm/openai.go</b>SSE 分片拼接、重试时机、空闲超时。细节多但模式固定，可以需要时再查。</li>
-      <li><b>internal/config/config.go</b>一分钟读完：优先级和 0600 权限检查。</li>
+      <li><b>internal/llm/router.go</b>不到 60 行：按请求里的 provider 查地址和密钥，并按 provider 缓存 HTTP 客户端。</li>
+      <li><b>internal/config/config.go</b>两分钟读完：config.json 的模型别名、密钥优先级、provider 表和 0600 权限检查。</li>
     </ol>
     <div class="note">每改一处，先跑 <code>go test -race ./...</code>。测试里的场景名就是行为约束，比注释更可靠。</div>
   </section>
 
   <footer>
     <span>TreeAgent 项目讲解</span>
-    <span><a href="https://github.com/treemakerli/TreeAgent">github.com/treemakerli/TreeAgent</a> · 2026-12-31</span>
+    <span><a href="https://github.com/treemakerli/TreeAgent">github.com/treemakerli/TreeAgent</a> · 2027-01-01</span>
   </footer>
 
 </div>
