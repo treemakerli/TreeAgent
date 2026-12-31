@@ -15,6 +15,9 @@ runTest("PermissionOutcome") {
 runTest("DisplayHelpers") {
     testDisplayHelpers()
 }
+runTest("PromptSummary") {
+    testPromptSummary()
+}
 
 if Check.failures.isEmpty {
     print("全部通过：\(Check.checks) 个断言")

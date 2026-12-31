@@ -299,37 +299,9 @@ public final class AgentModel: ObservableObject {
 
     // MARK: 文案
 
-    private struct TurnStats: Decodable {
-        let steps: Int?
-        let toolCalls: Int?
-        let tokens: Int?
-    }
-
-    private struct PromptMeta: Decodable {
-        let treeagent: TurnStats?
-    }
-
     private func stopDescription(_ response: SessionPromptResponse) -> String {
-        let base: String
-        switch response.stopReason {
-        case .endTurn: base = "完成"
-        case .maxTokens: base = "达到最大输出 token"
-        case .maxTurnRequests: base = "达到最大轮次"
-        case .cancelled: base = "已中断"
-        case .refusal: base = "模型拒绝回答"
-        }
-
-        if let meta = response._meta,
-           let data = try? JSONEncoder().encode(meta),
-           let decoded = try? JSONDecoder().decode(PromptMeta.self, from: data),
-           let stats = decoded.treeagent {
-            var parts = [base]
-            if let steps = stats.steps { parts.append("\(steps) 步") }
-            if let tools = stats.toolCalls { parts.append("\(tools) 次工具") }
-            if let tokens = stats.tokens { parts.append("\(tokens) tokens") }
-            return parts.joined(separator: " · ")
-        }
-        return base
+        let metaJSON = response._meta.flatMap { try? JSONEncoder().encode($0) }
+        return PromptSummary.text(stopReason: response.stopReason, metaJSON: metaJSON)
     }
 
     private static func describe(_ error: Error) -> String {
