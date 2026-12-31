@@ -231,6 +231,93 @@ func TestChatNoDeltaMeansNoTTFT(t *testing.T) {
 	}
 }
 
+func TestChatAccumulatesReasoningContent(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		for _, s := range []string{
+			`{"choices":[{"delta":{"role":"assistant","reasoning_content":"先想"},"finish_reason":""}]}`,
+			`{"choices":[{"delta":{"reasoning_content":"再想"},"finish_reason":null}]}`,
+			`{"choices":[{"delta":{"content":"答"},"finish_reason":""}]}`,
+			`{"choices":[{"delta":{"content":"案"},"finish_reason":"stop"}]}`,
+			`[DONE]`,
+		} {
+			fmt.Fprintf(w, "data: %s\n\n", s)
+		}
+	})
+	var text strings.Builder
+	got, err := c.Chat(context.Background(), Request{Model: "m"}, func(s string) { text.WriteString(s) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Message.ReasoningContent != "先想再想" {
+		t.Fatalf("reasoning_content = %q", got.Message.ReasoningContent)
+	}
+	// 思考内容不推给界面，只累计在消息里。
+	if got.Message.Content != "答案" || text.String() != "答案" {
+		t.Fatalf("content = %q, text = %q", got.Message.Content, text.String())
+	}
+}
+
+func TestRequestJSONOmitsEmptyFields(t *testing.T) {
+	data, err := json.Marshal(Request{
+		Provider: "deepseek",
+		Model:    "deepseek-v4-pro",
+		Messages: []Message{
+			{Role: "assistant", Content: "x", ReasoningContent: "想法"},
+			{Role: "user", Content: "y"},
+		},
+		Thinking:        &Thinking{Type: "enabled"},
+		ReasoningEffort: "high",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(data, &body); err != nil {
+		t.Fatal(err)
+	}
+	// Provider 只在本地用来选接口，不能发给模型接口。
+	if _, ok := body["provider"]; ok {
+		t.Fatalf("请求体不应包含 provider: %s", data)
+	}
+	if body["thinking"].(map[string]any)["type"] != "enabled" || body["reasoning_effort"] != "high" {
+		t.Fatalf("thinking/effort 缺失: %s", data)
+	}
+	msgs := body["messages"].([]any)
+	if msgs[0].(map[string]any)["reasoning_content"] != "想法" {
+		t.Fatalf("assistant 消息缺少 reasoning_content: %s", data)
+	}
+	if _, ok := msgs[1].(map[string]any)["reasoning_content"]; ok {
+		t.Fatalf("没有推理内容的用户消息不应带该字段: %s", data)
+	}
+
+	plain, err := json.Marshal(Request{Model: "m"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"thinking", "reasoning_effort", "provider"} {
+		if strings.Contains(string(plain), `"`+key+`"`) {
+			t.Fatalf("未配置时不应出现 %s: %s", key, plain)
+		}
+	}
+}
+
+func TestSplitModelSnapshot(t *testing.T) {
+	for _, tc := range []struct{ snapshot, provider, model string }{
+		{"deepseek/deepseek-v4-pro", "deepseek", "deepseek-v4-pro"},
+		{"copilot/deepseek-v4.1-flash-ioa", "copilot", "deepseek-v4.1-flash-ioa"},
+		{"openrouter/meta/llama-3", "openrouter", "meta/llama-3"},
+		{"m", "", "m"},
+	} {
+		provider, model := SplitModel(tc.snapshot)
+		if provider != tc.provider || model != tc.model {
+			t.Errorf("SplitModel(%q) = %q, %q", tc.snapshot, provider, model)
+		}
+		if got := ModelSnapshot(tc.provider, tc.model); got != tc.snapshot {
+			t.Errorf("ModelSnapshot(%q, %q) = %q", tc.provider, tc.model, got)
+		}
+	}
+}
+
 func TestChatIdleTimeout(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		w.(http.Flusher).Flush()

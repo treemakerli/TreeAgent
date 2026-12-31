@@ -404,3 +404,99 @@ func TestLoadUnknownSession(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestReasoningContentAndModelParamsRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "a.db")
+	st := openStore(t, path)
+	params := llm.ModelParams{Thinking: "enabled", Effort: "high"}
+	s, err := st.Create(Meta{Title: "t", Model: "deepseek/deepseek-v4-pro", ModelParams: params,
+		CWD: "/w", SystemPrompt: "sys"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append(llm.Message{Role: "user", Content: "问"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendReply(llm.Message{Role: "assistant", Content: "答", ReasoningContent: "先想再答"}, Turn{}); err != nil {
+		t.Fatal(err)
+	}
+	st.Close()
+
+	st = openStore(t, path)
+	got, err := st.Load(s.Meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Meta.Model != "deepseek/deepseek-v4-pro" || got.Meta.ModelParams != params {
+		t.Fatalf("model 快照 = %q %+v", got.Meta.Model, got.Meta.ModelParams)
+	}
+	if got.Messages[0].ReasoningContent != "" || got.Messages[1].ReasoningContent != "先想再答" {
+		t.Fatalf("reasoning_content 未恢复: %+v", got.Messages)
+	}
+
+	// 切换模型后落库，重新打开沿用新快照。
+	if err := got.UpdateModel("copilot/m", llm.ModelParams{}); err != nil {
+		t.Fatal(err)
+	}
+	var modelParams sql.NullString
+	if err := st.db.QueryRow("SELECT model_params FROM sessions WHERE id = ?", got.Meta.ID).Scan(&modelParams); err != nil || modelParams.Valid {
+		t.Fatalf("没有参数时应存 NULL: %v %v", modelParams, err)
+	}
+	st.Close()
+
+	st = openStore(t, path)
+	defer st.Close()
+	again, err := st.Load(s.Meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Meta.Model != "copilot/m" || !again.Meta.ModelParams.IsZero() {
+		t.Fatalf("UpdateModel 未生效: %q %+v", again.Meta.Model, again.Meta.ModelParams)
+	}
+
+	// 还没落库的新会话也能切换，首次保存时写入新快照。
+	fresh, err := st.Create(Meta{Title: "t", Model: "copilot/m", CWD: "/w", SystemPrompt: "sys"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fresh.UpdateModel("deepseek/deepseek-v4-pro", params); err != nil {
+		t.Fatal(err)
+	}
+	if err := fresh.Append(llm.Message{Role: "user", Content: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := st.Load(fresh.Meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Meta.Model != "deepseek/deepseek-v4-pro" || saved.Meta.ModelParams != params {
+		t.Fatalf("首次保存没有写入新快照: %q %+v", saved.Meta.Model, saved.Meta.ModelParams)
+	}
+}
+
+func TestOpenStoreRejectsOldSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 改造前的表结构：sessions 没有 model_params，messages 没有 reasoning_content。
+	if _, err := db.Exec(`
+		CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, model TEXT NOT NULL,
+			cwd TEXT NOT NULL, system_prompt TEXT NOT NULL, created_at TEXT NOT NULL);
+		CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, seq INTEGER NOT NULL,
+			role TEXT NOT NULL, content TEXT NOT NULL, tool_calls TEXT, tool_call_id TEXT,
+			created_at TEXT NOT NULL, UNIQUE (session_id, seq));`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+
+	st, err := OpenStore(path)
+	if err == nil {
+		st.Close()
+		t.Fatal("旧库应报错")
+	}
+	if !strings.Contains(err.Error(), "会话库结构已更新") || !strings.Contains(err.Error(), path) {
+		t.Fatalf("报错应提示删库路径: %v", err)
+	}
+}

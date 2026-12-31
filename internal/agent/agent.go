@@ -147,6 +147,10 @@ func (a *Agent) Run(ctx context.Context, s *session.Session, prompt string) (out
 		return out, err
 	}
 
+	// 模型快照整个任务内不变：中途切换模型从下一个任务生效。
+	provider, model := llm.SplitModel(s.Meta.Model)
+	thinking, effort := s.Meta.ModelParams.RequestOptions()
+
 	for out.Steps < a.MaxSteps {
 		out.Steps++
 		stepStarted := time.Now()
@@ -164,7 +168,8 @@ func (a *Agent) Run(ctx context.Context, s *session.Session, prompt string) (out
 
 		started := time.Now()
 		resp, err := a.Client.Chat(ctx, llm.Request{
-			Model: s.Meta.Model, Messages: messages, Tools: specs,
+			Provider: provider, Model: model, Messages: messages, Tools: specs,
+			Thinking: thinking, ReasoningEffort: effort,
 		}, a.Hooks.OnText)
 		latency := time.Since(started)
 		out.Timing.LLM += latency
