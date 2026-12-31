@@ -62,6 +62,7 @@ UTF-8，一行一条 [JSON-RPC 2.0](https://www.jsonrpc.org/specification) 消�
 | `session/load` | 打开历史会话 | 先用 `session/update` 重放全部历史，再回复。`cwd` 必须与原来相同 |
 | `session/prompt` | 执行任务 | 任务结束才回复。同一会话一次只能执行一个，不同会话可以并行 |
 | `session/cancel` | 中断任务 | 通知，没有回复。对应的 `session/prompt` 会以 `cancelled` 结束 |
+| `session/stats` | 单轮统计 | 查询一次已结束任务的统计，参数是 `sessionId` 和 `traceId`，见「单轮统计」 |
 
 `prompt` 支持 `text` 和 `resource_link`。后者只把文件路径告诉模型，由模型自己读。
 
@@ -109,11 +110,11 @@ UTF-8，一行一条 [JSON-RPC 2.0](https://www.jsonrpc.org/specification) 消�
 | 代码 | 含义 |
 |---|---|
 | -32700 | 不是合法的 JSON |
-| -32600 | 会话正在执行任务 |
+| -32600 | 会话正在执行任务，或要查询的任务还没结束 |
 | -32601 | 不支持的方法 |
 | -32602 | 参数有误 |
 | -32603 | 执行失败，如模型接口报错 |
-| -32002 | 会话不存在，或没有打开 |
+| -32002 | 会话、任务不存在，或会话没有打开 |
 
 ## 标识与耗时单元
 
@@ -138,6 +139,40 @@ run                    任务根 span，offset 为 0，耗时等于 wallMs
 - 每个 span 有 `kind`、`name`（`llm` 是模型名，`tool`、`approval` 是工具名，其余同 `kind`）、`started_at`、`offset_ms`、`duration_ms` 和 `status`（`ok` | `error` | `cancelled`）。
 - `api_turns.span_id` 指向对应的 `llm` span，`tool_calls.span_id` 指向对应的 `tool` span。模型生成的 `call_id` 只是工具调用的属性，不是 span 标识。
 - 正常结束、`max_tokens`、`max_turn_requests` 的根 span 是 `ok`，用户中断是 `cancelled`，故障是 `error`。
+- 重放历史（`session/load`）时，每条 `session/update` 的 `update` 对象带 `_meta.treeagent.traceId`，标出这条消息属于哪次任务：
+  `{"sessionUpdate":"user_message_chunk","content":{...},"_meta":{"treeagent":{"traceId":"d096f210…"}}}`。
+  没有对应任务的消息不带 `_meta`。实时的任务 update 不带，`traceId` 在 `session/prompt` 回复里。
+
+## 单轮统计
+
+`session/stats` 查询一次已结束任务的统计。`traceId` 必须属于 `sessionId`，不要求会话已经打开。
+
+```
+→ {"jsonrpc":"2.0","id":5,"method":"session/stats","params":{"sessionId":"72155b93","traceId":"d096f21034fac06bb9be23aa4c48d0f2"}}
+← {"jsonrpc":"2.0","id":5,"result":{
+    "traceId":"d096f21034fac06bb9be23aa4c48d0f2","sessionId":"72155b93","model":"deepseek-v4.1-flash",
+    "startedAt":"2026-12-31T10:12:00.000Z","finishedAt":"2026-12-31T10:12:02.392Z","stopReason":"end_turn","status":"ok",
+    "steps":2,"toolCalls":1,"tokens":2054,"promptTokens":1931,"completionTokens":123,
+    "cacheHitTokens":1536,"cacheMissTokens":395,"reasoningTokens":0,"credit":0.02,
+    "ttftMs":984,"throughput":293.6,"wallMs":2392,"contextBuildMs":1,"llmMs":2387,"toolMs":0,"approvalMs":0,"overheadMs":4,
+    "rounds":[
+      {"index":1,"spanId":"57a12f49…","latencyMs":1379,"ttftMs":1283,"promptTokens":921,"completionTokens":20,"totalTokens":941,"cacheHitTokens":640,"cacheMissTokens":281,"reasoningTokens":0,"credit":0.01,"finishReason":"tool_calls"},
+      {"index":2,"spanId":"e14c5f54…","latencyMs":1009,"ttftMs":685,"promptTokens":1010,"completionTokens":103,"totalTokens":1113,"cacheHitTokens":896,"cacheMissTokens":114,"reasoningTokens":0,"credit":0.01,"finishReason":"stop"}],
+    "tools":[{"name":"read","calls":1,"errors":0,"totalMs":0.54,"avgMs":0.54,"maxMs":0.54}],
+    "spans":[
+      {"spanId":"66024158…","parentSpanId":null,"kind":"run","name":"run","offsetMs":0,"durationMs":2392.65,"status":"ok"},
+      {"spanId":"51cc8343…","parentSpanId":"66024158…","kind":"step","name":"step","offsetMs":1.82,"durationMs":1380.7,"status":"ok"}]}}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `traceId, sessionId, model, startedAt, finishedAt, stopReason, status` | 任务信息。`status` 是根 span 的状态 |
+| 汇总字段 | 与 `_meta.treeagent` 的 17 个统计字段同名同义。由落库数据现算（整毫秒），与 prompt 回复里的值可能差 1ms 量级 |
+| `rounds[]` | 每次模型请求一条：`index` 从 1 开始，`spanId` 是对应的 llm span，其余是这次请求的耗时、token、`credit` 和 `finishReason` |
+| `tools[]` | 按工具名聚合，按首次调用顺序：`calls`、`errors`（状态不是 `ok` 的调用，含被拒绝和中断）、`totalMs`、`avgMs`、`maxMs`（毫秒，带小数） |
+| `spans[]` | 整条时间线，按 `offsetMs` 升序，字段同 spans 表；根 span 的 `parentSpanId` 为 `null` |
+
+出错时：缺参数 `-32602`；任务不存在或不属于该会话 `-32002`；任务还没结束（进程异常退出没来得及收尾）`-32600`；读库失败 `-32603`。
 
 ## 与命令行共用会话
 

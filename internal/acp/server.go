@@ -127,6 +127,8 @@ func (s *Server) dispatch(m message) (any, *rpcError) {
 		return s.loadSession(m.Params)
 	case "session/list":
 		return s.listSessions(m.Params)
+	case "session/stats":
+		return s.stats(m.Params)
 	default:
 		return nil, errorf(codeMethodNotFound, "不支持的方法 %q", m.Method)
 	}
@@ -180,10 +182,35 @@ func (s *Server) loadSession(raw json.RawMessage) (any, *rpcError) {
 	s.sessions[p.SessionID] = &openSession{Session: loaded}
 	s.mu.Unlock()
 
-	for _, update := range replay(loaded) {
+	traces, err := s.Store.RunTraces(p.SessionID)
+	if err != nil {
+		return nil, errorf(codeInternal, "%v", err)
+	}
+	for _, update := range replay(loaded, traces) {
 		s.update(p.SessionID, update)
 	}
 	return struct{}{}, nil
+}
+
+// stats 返回一次已结束任务的统计，参数是 sessionId 和 traceId。
+func (s *Server) stats(raw json.RawMessage) (any, *rpcError) {
+	var p statsParams
+	if err := decode(raw, &p); err != nil {
+		return nil, err
+	}
+	if p.SessionID == "" || p.TraceID == "" {
+		return nil, errorf(codeInvalidParams, "缺少 sessionId 或 traceId")
+	}
+	st, err := s.Store.RunStats(p.SessionID, p.TraceID)
+	switch {
+	case errors.Is(err, session.ErrRunNotFound):
+		return nil, errorf(codeNotFound, "%v", err)
+	case errors.Is(err, session.ErrRunUnfinished):
+		return nil, errorf(codeInvalidRequest, "%v", err)
+	case err != nil:
+		return nil, errorf(codeInternal, "%v", err)
+	}
+	return runStatsOf(st), nil
 }
 
 func (s *Server) listSessions(raw json.RawMessage) (any, *rpcError) {
@@ -322,6 +349,87 @@ func turnStatsOf(out agent.Outcome) turnStats {
 		ApprovalMs:      out.Timing.Approval.Milliseconds(),
 		OverheadMs:      out.Overhead().Milliseconds(),
 	}
+}
+
+// runStatsOf 把库里的任务统计转成 session/stats 的返回。汇总字段与 _meta.treeagent 同名同义，
+// 由各轮记录现算；落库都是整毫秒，和 prompt 回复里的精确值可能差 1ms 量级。
+func runStatsOf(st *session.RunStats) runStats {
+	out := runStats{
+		turnStats:  turnStats{TraceID: st.TraceID},
+		SessionID:  st.SessionID,
+		Model:      st.Model,
+		StartedAt:  st.StartedAt,
+		FinishedAt: st.FinishedAt,
+		StopReason: st.StopReason,
+		Status:     st.Status,
+		Rounds:     []roundStats{},
+		Tools:      []toolStats{},
+		Spans:      []spanStats{},
+	}
+	if out.Status == "" { // 正常结束的任务都有根 span，这里兜底
+		out.Status = "ok"
+		if st.StopReason == "error" {
+			out.Status = "error"
+		} else if st.StopReason == "cancelled" {
+			out.Status = "cancelled"
+		}
+	}
+
+	var ttftSum int64
+	for i, r := range st.Rounds {
+		out.Rounds = append(out.Rounds, roundStats{
+			Index: i + 1, SpanID: r.SpanID, LatencyMs: r.LatencyMs, TTFTMs: r.TTFTMs,
+			PromptTokens: r.PromptTokens, CompletionTokens: r.CompletionTokens, TotalTokens: r.TotalTokens,
+			CacheHitTokens: r.CacheHitTokens, CacheMissTokens: r.CacheMissTokens,
+			ReasoningTokens: r.ReasoningTokens, Credit: r.Credit, FinishReason: r.FinishReason,
+		})
+		out.Steps++
+		out.Tokens += r.TotalTokens
+		out.PromptTokens += r.PromptTokens
+		out.CompletionTokens += r.CompletionTokens
+		out.CacheHitTokens += r.CacheHitTokens
+		out.CacheMissTokens += r.CacheMissTokens
+		out.ReasoningTokens += r.ReasoningTokens
+		out.Credit += r.Credit
+		ttftSum += r.TTFTMs
+	}
+	if out.Steps > 0 {
+		out.TTFTMs = ttftSum / int64(out.Steps)
+	}
+	if decode := st.LLMMs - ttftSum; decode > 0 && out.CompletionTokens > 0 {
+		out.Throughput = math.Round(float64(out.CompletionTokens)/(float64(decode)/1000)*10) / 10
+	}
+	for _, t := range st.Tools {
+		out.ToolCalls += t.Calls
+		avg := 0.0
+		if t.Calls > 0 {
+			avg = t.TotalMs / float64(t.Calls)
+		}
+		out.Tools = append(out.Tools, toolStats{
+			Name: t.Name, Calls: t.Calls, Errors: t.Errors,
+			TotalMs: t.TotalMs, AvgMs: avg, MaxMs: t.MaxMs,
+		})
+	}
+	out.WallMs = st.WallMs
+	out.ContextBuildMs = st.ContextBuildMs
+	out.LLMMs = st.LLMMs
+	out.ToolMs = st.ToolMs
+	out.ApprovalMs = st.ApprovalMs
+	if overhead := st.WallMs - st.ContextBuildMs - st.LLMMs - st.ToolMs - st.ApprovalMs; overhead > 0 {
+		out.OverheadMs = overhead
+	}
+	for _, sp := range st.Spans {
+		var parent *string
+		if sp.ParentSpanID != "" {
+			p := sp.ParentSpanID
+			parent = &p
+		}
+		out.Spans = append(out.Spans, spanStats{
+			SpanID: sp.SpanID, ParentSpanID: parent, Kind: sp.Kind, Name: sp.Name,
+			OffsetMs: sp.OffsetMs, DurationMs: sp.DurationMs, Status: sp.Status,
+		})
+	}
+	return out
 }
 
 // askPermission 只有收到明确的允许才返回 true，出错、中断和无法识别的回答都算拒绝。

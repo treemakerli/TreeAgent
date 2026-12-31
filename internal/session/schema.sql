@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS runs (
   -- trace_id 就是任务 ID，也是 trace 的根。
   trace_id         TEXT PRIMARY KEY,  -- 32 位十六进制
   session_id       TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  user_seq         INTEGER NOT NULL DEFAULT 0,  -- 触发这条任务的用户消息，即 messages.seq
   created_at       TEXT NOT NULL,  -- 任务开始时间，UTC，下同
   finished_at      TEXT,           -- 任务结束时间；NULL 表示异常退出没来得及收尾
   stop_reason      TEXT NOT NULL DEFAULT '',  -- end_turn | max_tokens | max_turn_requests | cancelled | error

@@ -121,7 +121,9 @@ func outcome(call llm.ToolCall, output string, isError bool) toolCall {
 }
 
 // replay 把保存的历史还原成客户端当时会看到的更新。
-func replay(s *session.Session) []any {
+// traces 是每条任务对应的用户消息 seq（见 Store.RunTraces），重放的 update 带上
+// _meta.treeagent.traceId 标出所属任务；没有对应任务的 update 不带 _meta。
+func replay(s *session.Session, traces map[int]string) []any {
 	results := map[string]string{}
 	for _, m := range s.Messages {
 		if m.Role == "tool" {
@@ -130,13 +132,16 @@ func replay(s *session.Session) []any {
 	}
 
 	var updates []any
-	for _, m := range s.Messages {
+	traceID := "" // 当前消息所属任务的任务 ID
+	for i, m := range s.Messages {
 		switch m.Role {
 		case "user":
-			updates = append(updates, textChunk("user_message_chunk", m.Content))
+			// messages.seq 从 1 开始连续递增，Load 按 seq 读出，所以第 i 条的 seq 是 i+1。
+			traceID = traces[i+1]
+			updates = append(updates, withTrace(textChunk("user_message_chunk", m.Content), traceID))
 		case "assistant":
 			if m.Content != "" {
-				updates = append(updates, textChunk("agent_message_chunk", m.Content))
+				updates = append(updates, withTrace(textChunk("agent_message_chunk", m.Content), traceID))
 			}
 			for _, call := range m.ToolCalls {
 				output, done := results[call.ID]
@@ -147,9 +152,26 @@ func replay(s *session.Session) []any {
 				if end.Content != nil {
 					t.Content = end.Content
 				}
-				updates = append(updates, t)
+				updates = append(updates, withTrace(t, traceID))
 			}
 		}
 	}
 	return updates
+}
+
+// withTrace 给重放的 update 加上 _meta.treeagent.traceId；没有对应任务时原样返回。
+func withTrace(update any, traceID string) any {
+	if traceID == "" {
+		return update
+	}
+	meta := &updateMeta{TreeAgent: updateTrace{TraceID: traceID}}
+	switch u := update.(type) {
+	case messageChunk:
+		u.Meta = meta
+		return u
+	case toolCall:
+		u.Meta = meta
+		return u
+	}
+	return update
 }
