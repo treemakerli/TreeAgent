@@ -15,18 +15,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/treemakerli/TreeAgent/internal/config"
 	"github.com/treemakerli/TreeAgent/internal/llm"
 	"github.com/treemakerli/TreeAgent/internal/session"
 )
 
 // scripted 按顺序返回预设回复，全程离线。
 type scripted struct {
-	replies []llm.Message
-	usage   []llm.Usage // 为空或超出长度时每轮固定 10 tokens
-	n       int
+	replies  []llm.Message
+	usage    []llm.Usage // 为空或超出长度时每轮固定 10 tokens
+	n        int
+	requests []llm.Request // 按顺序记录收到的请求
 }
 
-func (c *scripted) Chat(ctx context.Context, _ llm.Request, onText func(string)) (llm.Response, error) {
+// defaultTestModel 是默认配置里 default 别名的模型快照。
+const defaultTestModel = "copilot/deepseek-v4.1-flash-ioa"
+
+func (c *scripted) Chat(ctx context.Context, req llm.Request, onText func(string)) (llm.Response, error) {
+	c.requests = append(c.requests, req)
 	if len(c.replies) == 0 {
 		return llm.Response{}, errors.New("模型接口故障")
 	}
@@ -70,10 +76,15 @@ func startWith(t *testing.T, dbPath string, model llm.Client) *client {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// 没有指定配置时用默认配置（copilot 的 deepseek-v4.1-flash-ioa）。
+	configPath := filepath.Join(filepath.Dir(dbPath), "config.json")
+	if _, err := config.Load(configPath); err != nil {
+		t.Fatal(err)
+	}
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
 	c := &client{t: t, in: inW, msgs: make(chan message, 100), done: make(chan error, 1)}
-	server := &Server{Store: store, Client: model, Model: "m", MaxSteps: 3}
+	server := &Server{Store: store, Client: model, ConfigPath: configPath, MaxSteps: 3}
 	go func() {
 		err := server.Serve(context.Background(), inR, outW)
 		store.Close()
@@ -539,14 +550,15 @@ func TestLoadReplaysTraceMeta(t *testing.T) {
 	}
 	c.close()
 
-	// 换一个进程加载历史：回复仍是 {}，重放的每条 update 带上所属任务的 traceId。
+	// 换一个进程加载历史：回复带 configOptions，重放的每条 update 带上所属任务的 traceId。
 	c = start(t, db)
 	c.request("2", "session/load", map[string]any{"sessionId": id, "cwd": cwd, "mcpServers": []any{}})
 	loaded, replayed := c.untilRaw("2")
 	if loaded.Error != nil {
 		t.Fatalf("%s", encode(loaded))
 	}
-	if string(loaded.Result) != "{}" {
+	var loadedResult loadSessionResult
+	if err := json.Unmarshal(loaded.Result, &loadedResult); err != nil || len(loadedResult.ConfigOptions) != 1 {
 		t.Fatalf("session/load 回复 = %s", loaded.Result)
 	}
 	want := []string{trace1, trace1, trace2, trace2, trace2}
@@ -608,7 +620,7 @@ func TestSessionStats(t *testing.T) {
 	if err := json.Unmarshal(m.Result, &st); err != nil {
 		t.Fatal(err)
 	}
-	if st.TraceID != promptStats.TraceID || st.SessionID != id || st.Model != "m" ||
+	if st.TraceID != promptStats.TraceID || st.SessionID != id || st.Model != defaultTestModel ||
 		st.StopReason != "end_turn" || st.Status != "ok" || st.StartedAt == "" || st.FinishedAt == "" {
 		t.Fatalf("stats = %+v", st)
 	}

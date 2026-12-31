@@ -66,7 +66,39 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("初始化数据库 %s 失败: %w", path, err)
 	}
+	// schema 只有 CREATE TABLE IF NOT EXISTS，老库不会自动加新列。这里直接查列，缺了就提示删库。
+	for _, req := range [][2]string{{"sessions", "model_params"}, {"messages", "reasoning_content"}} {
+		if ok, err := hasColumn(db, req[0], req[1]); err != nil {
+			db.Close()
+			return nil, err
+		} else if !ok {
+			db.Close()
+			return nil, fmt.Errorf("会话库结构已更新，请删除 %s 后重新打开", path)
+		}
+	}
 	return &Store{db: db, locks: locks}, nil
+}
+
+// hasColumn 用 PRAGMA table_info 判断表里是否已有这一列。
+func hasColumn(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query(fmt.Sprintf("PRAGMA table_info(%q)", table))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		// PRAGMA table_info 的列：cid, name, type, notnull, dflt_value, pk
+		var cid, notNull, pk int
+		var name, typ string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // newID 生成 n 字节的随机十六进制 ID：会话 4 字节（8 位），span 8 字节（16 位），trace 16 字节（32 位）。
@@ -92,7 +124,8 @@ func (st *Store) Close() error { return st.db.Close() }
 type Meta struct {
 	ID           string
 	Title        string
-	Model        string
+	Model        string          // 模型快照 provider/model
+	ModelParams  llm.ModelParams // 模型参数快照，零值表示默认参数
 	CWD          string
 	SystemPrompt string
 	CreatedAt    time.Time
@@ -145,7 +178,7 @@ func (s *Session) Lock() (unlock func(), err error) {
 	return func() { f.Close() }, nil // 关闭文件即释放锁
 }
 
-const selectMeta = "SELECT id, title, model, cwd, system_prompt, created_at FROM sessions "
+const selectMeta = "SELECT id, title, model, COALESCE(model_params, ''), cwd, system_prompt, created_at FROM sessions "
 
 // Load 恢复会话，读出全部历史消息。
 func (st *Store) Load(id string) (*Session, error) {
@@ -158,7 +191,7 @@ func (st *Store) Load(id string) (*Session, error) {
 	}
 
 	rows, err := st.db.Query(`
-		SELECT role, content, COALESCE(tool_calls, ''), COALESCE(tool_call_id, '')
+		SELECT role, content, COALESCE(reasoning_content, ''), COALESCE(tool_calls, ''), COALESCE(tool_call_id, '')
 		FROM messages WHERE session_id = ? ORDER BY seq`, id)
 	if err != nil {
 		return nil, err
@@ -169,7 +202,7 @@ func (st *Store) Load(id string) (*Session, error) {
 	for rows.Next() {
 		var m llm.Message
 		var calls string
-		if err := rows.Scan(&m.Role, &m.Content, &calls, &m.ToolCallID); err != nil {
+		if err := rows.Scan(&m.Role, &m.Content, &m.ReasoningContent, &calls, &m.ToolCallID); err != nil {
 			return nil, err
 		}
 		if calls != "" {
@@ -203,13 +236,43 @@ func (st *Store) List() ([]Meta, error) {
 
 func scanMeta(row interface{ Scan(...any) error }) (Meta, error) {
 	var m Meta
-	var created string
-	if err := row.Scan(&m.ID, &m.Title, &m.Model, &m.CWD, &m.SystemPrompt, &created); err != nil {
+	var created, params string
+	if err := row.Scan(&m.ID, &m.Title, &m.Model, &params, &m.CWD, &m.SystemPrompt, &created); err != nil {
 		return Meta{}, err
+	}
+	if params != "" {
+		if err := json.Unmarshal([]byte(params), &m.ModelParams); err != nil {
+			return Meta{}, fmt.Errorf("会话 %s 的模型参数损坏: %w", m.ID, err)
+		}
 	}
 	var err error
 	m.CreatedAt, err = time.Parse(timeLayout, created)
 	return m, err
+}
+
+// UpdateModel 切换会话使用的模型和参数，下一次请求生效，后续恢复会话也沿用。
+func (s *Session) UpdateModel(model string, params llm.ModelParams) error {
+	if s.saved {
+		if _, err := s.store.db.Exec("UPDATE sessions SET model = ?, model_params = ? WHERE id = ?",
+			model, encodeModelParams(params), s.Meta.ID); err != nil {
+			return err
+		}
+	}
+	s.Meta.Model = model
+	s.Meta.ModelParams = params
+	return nil
+}
+
+// encodeModelParams 把参数快照存成 JSON 文本，没有参数时存 NULL。
+func encodeModelParams(p llm.ModelParams) any {
+	if p.IsZero() {
+		return nil
+	}
+	data, err := json.Marshal(p)
+	if err != nil {
+		return nil
+	}
+	return string(data)
 }
 
 // Append 追加一条消息。
@@ -396,20 +459,20 @@ func (s *Session) save(m llm.Message, related func(tx *sql.Tx, messageID int64) 
 
 	if !s.saved {
 		_, err := tx.Exec(`
-			INSERT INTO sessions (id, title, model, cwd, system_prompt, created_at)
-			VALUES (?, ?, ?, ?, ?, ?)`,
-			s.Meta.ID, s.Meta.Title, s.Meta.Model, s.Meta.CWD, s.Meta.SystemPrompt,
-			s.Meta.CreatedAt.Format(timeLayout))
+			INSERT INTO sessions (id, title, model, model_params, cwd, system_prompt, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			s.Meta.ID, s.Meta.Title, s.Meta.Model, encodeModelParams(s.Meta.ModelParams),
+			s.Meta.CWD, s.Meta.SystemPrompt, s.Meta.CreatedAt.Format(timeLayout))
 		if err != nil {
 			return err
 		}
 	}
 
 	result, err := tx.Exec(`
-		INSERT INTO messages (session_id, seq, role, content, tool_calls, tool_call_id, created_at)
+		INSERT INTO messages (session_id, seq, role, content, reasoning_content, tool_calls, tool_call_id, created_at)
 		VALUES (?1, (SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE session_id = ?1),
-		        ?2, ?3, ?4, ?5, ?6)`,
-		s.Meta.ID, m.Role, m.Content, calls, callID, now())
+		        ?2, ?3, ?4, ?5, ?6, ?7)`,
+		s.Meta.ID, m.Role, m.Content, nullableString(m.ReasoningContent), calls, callID, now())
 	if err != nil {
 		return err
 	}

@@ -7,10 +7,11 @@
 -- 即 runs 表的主键；span_id 16 位十六进制，一个耗时单元一个。
 
 CREATE TABLE IF NOT EXISTS sessions (
-  -- 一次会话一行，创建后不再修改
+  -- 一次会话一行。model 和 model_params 建会话时写入，切换模型时更新，恢复会话时沿用
   id            TEXT PRIMARY KEY,  -- 8 位十六进制，即 -s 参数的值
   title         TEXT NOT NULL,     -- 第一个任务的前 60 个字
-  model         TEXT NOT NULL,     -- 恢复会话时沿用
+  model         TEXT NOT NULL,     -- 模型快照 provider/model，如 deepseek/deepseek-v4-pro
+  model_params  TEXT,              -- 模型参数快照 JSON，如 {"thinking":"enabled","effort":"high"}；NULL 表示默认参数
   cwd           TEXT NOT NULL,     -- 工作目录，恢复会话时沿用
   system_prompt TEXT NOT NULL,     -- 每次请求都放在最前面，不在 messages 里重复
   created_at    TEXT NOT NULL      -- UTC 时间，下同
@@ -18,14 +19,15 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 CREATE TABLE IF NOT EXISTS messages (
   -- 对话历史，一条消息一行。按 seq 读出来就是下次发给模型的 messages 数组
-  id           INTEGER PRIMARY KEY,
-  session_id   TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
-  seq          INTEGER NOT NULL,   -- 会话内的顺序，从 1 开始
-  role         TEXT NOT NULL,      -- user | assistant | tool
-  content      TEXT NOT NULL,      -- 正文。role=tool 时是工具输出
-  tool_calls   TEXT,               -- 仅 assistant：请求调用的工具，JSON 数组
-  tool_call_id TEXT,               -- 仅 tool：回答的是哪个调用
-  created_at   TEXT NOT NULL,
+  id                INTEGER PRIMARY KEY,
+  session_id        TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  seq               INTEGER NOT NULL,   -- 会话内的顺序，从 1 开始
+  role              TEXT NOT NULL,      -- user | assistant | tool
+  content           TEXT NOT NULL,      -- 正文。role=tool 时是工具输出
+  reasoning_content TEXT,               -- 仅 assistant：推理模型的思考内容，后续请求原样回传
+  tool_calls        TEXT,               -- 仅 assistant：请求调用的工具，JSON 数组
+  tool_call_id      TEXT,               -- 仅 tool：回答的是哪个调用
+  created_at        TEXT NOT NULL,
   UNIQUE (session_id, seq)
 );
 

@@ -503,6 +503,81 @@ func (c cancelling) Chat(ctx context.Context, _ llm.Request, _ func(string)) (ll
 	return llm.Response{}, ctx.Err()
 }
 
+func TestReasoningContentIsReplayedAcrossSteps(t *testing.T) {
+	s := newSession(t)
+	thinking := assistant("", call("r", "read", `{"path":"."}`))
+	thinking.ReasoningContent = "先看一下目录"
+	c := &scripted{replies: []llm.Message{thinking, assistant("完成")}}
+	out, err := (&Agent{Client: c, MaxSteps: 5}).Run(context.Background(), s, "go")
+	if err != nil || out.Stop != EndTurn {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	// 第一步的请求里还没有推理内容，第二步必须原样带上历史 assistant 的 reasoning_content。
+	if got := c.requests[0].Messages[1].ReasoningContent; got != "" {
+		t.Fatalf("第一步不该有 reasoning_content: %q", got)
+	}
+	second := c.requests[1].Messages
+	if second[2].Role != "assistant" || second[2].ReasoningContent != "先看一下目录" {
+		t.Fatalf("第二步没有回传 reasoning_content: %+v", second[2])
+	}
+	if s.Messages[1].ReasoningContent != "先看一下目录" {
+		t.Fatalf("内存历史里没有保存 reasoning_content: %+v", s.Messages[1])
+	}
+}
+
+func TestRequestUsesModelSnapshotAndParams(t *testing.T) {
+	s, path := newSessionAndPath(t)
+	s.Meta.Model = "deepseek/deepseek-v4-pro"
+	s.Meta.ModelParams = llm.ModelParams{Thinking: "enabled", Effort: "high"}
+	c := &scripted{replies: []llm.Message{assistant("好")}}
+	out, err := (&Agent{Client: c, MaxSteps: 3}).Run(context.Background(), s, "go")
+	if err != nil || out.Stop != EndTurn {
+		t.Fatalf("out=%+v err=%v", out, err)
+	}
+	req := c.requests[0]
+	if req.Provider != "deepseek" || req.Model != "deepseek-v4-pro" ||
+		req.Thinking == nil || req.Thinking.Type != "enabled" || req.ReasoningEffort != "high" {
+		t.Fatalf("请求没按快照构造: %+v", req)
+	}
+
+	// llm span 的名字用整个快照，方便看历史时区分模型。
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var names []string
+	for _, sp := range spansOf(t, db, out.TraceID) {
+		if sp.Kind == "llm" {
+			names = append(names, sp.Name)
+		}
+	}
+	if len(names) != 1 || names[0] != "deepseek/deepseek-v4-pro" {
+		t.Fatalf("llm span 名字 = %v", names)
+	}
+}
+
+func TestRequestOmitsDefaultParams(t *testing.T) {
+	s := newSession(t)
+	s.Meta.Model = "copilot/deepseek-v4.1-flash-ioa"
+	c := &scripted{replies: []llm.Message{assistant("好")}}
+	if _, err := (&Agent{Client: c, MaxSteps: 3}).Run(context.Background(), s, "go"); err != nil {
+		t.Fatal(err)
+	}
+	req := c.requests[0]
+	if req.Provider != "copilot" || req.Model != "deepseek-v4.1-flash-ioa" ||
+		req.Thinking != nil || req.ReasoningEffort != "" {
+		t.Fatalf("没配置参数时不该发 thinking/effort: %+v", req)
+	}
+
+	// thinking=disabled 时不发 reasoning_effort。
+	params := llm.ModelParams{Thinking: "disabled", Effort: "high"}
+	thinking, effort := params.RequestOptions()
+	if thinking == nil || thinking.Type != "disabled" || effort != "" {
+		t.Fatalf("thinking=%+v effort=%q", thinking, effort)
+	}
+}
+
 func TestStopReasons(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	if out, err := (&Agent{Client: cancelling{cancel}, MaxSteps: 5}).Run(ctx, newSession(t), "go"); err != nil || out.Stop != Cancelled {

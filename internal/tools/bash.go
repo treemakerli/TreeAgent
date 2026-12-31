@@ -79,7 +79,14 @@ func sections(stdout, stderr *headTail) string {
 func envWithoutKey() []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, config.EnvAPIKey+"=") {
+		secret := false
+		for _, name := range config.KeyEnvNames() {
+			if strings.HasPrefix(kv, name+"=") {
+				secret = true
+				break
+			}
+		}
+		if !secret {
 			env = append(env, kv)
 		}
 	}

@@ -105,7 +105,7 @@ type streamChunk struct {
 	Choices []struct {
 		Delta struct {
 			Content          string `json:"content"`
-			ReasoningContent string `json:"reasoning_content"` // 只用来判断首包，不累计
+			ReasoningContent string `json:"reasoning_content"` // 推理模型的思考内容，按块累计到 Message.ReasoningContent
 			ToolCalls        []struct {
 				Index    int          `json:"index"`
 				ID       string       `json:"id"`
@@ -124,6 +124,7 @@ type streamChunk struct {
 func readStream(r io.Reader, onText func(string), started time.Time, onData func()) (Response, error) {
 	out := Response{Message: Message{Role: "assistant"}}
 	var text strings.Builder
+	var reasoning strings.Builder
 	done := false
 	firstToken := false
 
@@ -137,7 +138,7 @@ func readStream(r io.Reader, onText func(string), started time.Time, onData func
 			if payload == "[DONE]" {
 				done = true
 			} else if payload != "" {
-				hasDelta, err := applyChunk(payload, &out, &text, onText)
+				hasDelta, err := applyChunk(payload, &out, &text, &reasoning, onText)
 				if err != nil {
 					return Response{}, err
 				}
@@ -160,11 +161,12 @@ func readStream(r io.Reader, onText func(string), started time.Time, onData func
 		return Response{}, errors.New("模型流提前中断")
 	}
 	out.Message.Content = text.String()
+	out.Message.ReasoningContent = reasoning.String()
 	return out, nil
 }
 
 // applyChunk 处理一个流事件，返回其中是否带有非空增量。
-func applyChunk(payload string, out *Response, text *strings.Builder, onText func(string)) (bool, error) {
+func applyChunk(payload string, out *Response, text, reasoning *strings.Builder, onText func(string)) (bool, error) {
 	var chunk streamChunk
 	if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
 		return false, fmt.Errorf("无法解析模型流: %w", err)
@@ -193,6 +195,9 @@ func applyChunk(payload string, out *Response, text *strings.Builder, onText fun
 		if onText != nil {
 			onText(s)
 		}
+	}
+	if s := choice.Delta.ReasoningContent; s != "" {
+		reasoning.WriteString(s)
 	}
 	for _, part := range choice.Delta.ToolCalls {
 		if part.Index < 0 || part.Index >= maxToolCalls {

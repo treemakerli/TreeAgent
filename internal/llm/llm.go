@@ -4,6 +4,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -12,6 +13,9 @@ type Message struct {
 	Content    string     `json:"content"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string     `json:"tool_call_id,omitempty"`
+	// ReasoningContent 是推理模型返回的思考内容。带工具调用时，后续请求必须原样回传，
+	// 否则部分接口（如 DeepSeek）会返回 400。模型没返回时为空，不序列化。
+	ReasoningContent string `json:"reasoning_content,omitempty"`
 }
 
 type ToolCall struct {
@@ -38,10 +42,56 @@ type ToolSpec struct {
 }
 
 type Request struct {
+	Provider string    `json:"-"` // 由 Router 用来选择接口，不发出去
 	Model    string    `json:"model"`
 	Messages []Message `json:"messages"`
 	Tools    []Tool    `json:"tools,omitempty"`
 	Stream   bool      `json:"stream"`
+	// Thinking 和 ReasoningEffort 只在模型条目显式配置时发送，没配置就不出现在请求里。
+	Thinking        *Thinking `json:"thinking,omitempty"`
+	ReasoningEffort string    `json:"reasoning_effort,omitempty"`
+}
+
+// Thinking 是 DeepSeek 等接口的思考模式开关。
+type Thinking struct {
+	Type string `json:"type"` // enabled | disabled
+}
+
+// ModelParams 是会话里保存的模型参数快照，见 sessions.model_params。
+type ModelParams struct {
+	Thinking string `json:"thinking,omitempty"` // enabled | disabled
+	Effort   string `json:"effort,omitempty"`   // low | high | max
+}
+
+// IsZero 表示没有显式配置任何参数，请求里不带 thinking 和 reasoning_effort。
+func (p ModelParams) IsZero() bool { return p.Thinking == "" && p.Effort == "" }
+
+// RequestOptions 把参数快照转成请求字段。thinking 为 disabled 时不发 reasoning_effort。
+func (p ModelParams) RequestOptions() (thinking *Thinking, effort string) {
+	if p.Thinking != "" {
+		thinking = &Thinking{Type: p.Thinking}
+	}
+	if p.Thinking != "disabled" {
+		effort = p.Effort
+	}
+	return thinking, effort
+}
+
+// SplitModel 把 "provider/model" 快照拆成接口名和模型名。没有斜杠时接口名为空。
+// 只按第一个斜杠拆，模型名本身可以带斜杠。
+func SplitModel(snapshot string) (provider, model string) {
+	if provider, model, ok := strings.Cut(snapshot, "/"); ok {
+		return provider, model
+	}
+	return "", snapshot
+}
+
+// ModelSnapshot 把接口名和模型名拼成 sessions.model 里保存的快照。
+func ModelSnapshot(provider, model string) string {
+	if provider == "" {
+		return model
+	}
+	return provider + "/" + model
 }
 
 type Usage struct {

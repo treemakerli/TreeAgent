@@ -8,10 +8,10 @@
 
 ```bash
 treeagent acp                  # 选项写在 acp 前面
-treeagent -model xxx -max-steps 50 acp
+treeagent -max-steps 50 -y acp
 ```
 
-- `-model`、`-max-steps`、`-y` 有效；`-p`、`-s`、`-C` 不能用，任务、会话和工作目录由客户端指定。
+- `-max-steps`、`-y` 有效；`-p`、`-s`、`-C`、`-model` 不能用，任务、会话、工作目录和模型由客户端指定（模型通过下文「模型与配置项」切换）。
 - `-y` 会跳过所有权限请求，直接执行命令和修改文件。
 - 配置有问题时进程以退出码 2 结束，原因在 stderr。
 - 结束方式：关闭 stdin，或发送 SIGTERM。两种方式都会先中断正在执行的命令。
@@ -37,7 +37,7 @@ UTF-8，一行一条 [JSON-RPC 2.0](https://www.jsonrpc.org/specification) 消�
 ← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"list":{}}},...}}
 
 → {"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"/work/demo","mcpServers":[]}}
-← {"jsonrpc":"2.0","id":2,"result":{"sessionId":"6ec4042e"}}
+← {"jsonrpc":"2.0","id":2,"result":{"sessionId":"6ec4042e","configOptions":[{"id":"model","name":"模型","category":"model","type":"select","currentValue":"default","options":[{"value":"default","name":"default（copilot/deepseek-v4.1-flash-ioa）"}]}]}}
 
 → {"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"6ec4042e","prompt":[{"type":"text","text":"跑一下测试"}]}}
 ← {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"6ec4042e","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"好的"}}}}
@@ -63,6 +63,9 @@ UTF-8，一行一条 [JSON-RPC 2.0](https://www.jsonrpc.org/specification) 消�
 | `session/prompt` | 执行任务 | 任务结束才回复。同一会话一次只能执行一个，不同会话可以并行 |
 | `session/cancel` | 中断任务 | 通知，没有回复。对应的 `session/prompt` 会以 `cancelled` 结束 |
 | `session/stats` | 单轮统计 | 查询一次已结束任务的统计，参数是 `sessionId` 和 `traceId`，见「单轮统计」 |
+| `session/set_config_option` | 切换会话模型 | `configId` 为 `model`，见「模型与配置项」 |
+| `_treeagent/models/*` | 管理模型别名 | 扩展方法，见「扩展方法」 |
+| `_treeagent/keys/*` | 管理接口密钥 | 扩展方法，不返回明文 |
 
 `prompt` 支持 `text` 和 `resource_link`。后者只把文件路径告诉模型，由模型自己读。
 
@@ -136,7 +139,7 @@ run                    任务根 span，offset 为 0，耗时等于 wallMs
     └── tool           每次工具调用；被拒绝或没有执行的耗时为 0
 ```
 
-- 每个 span 有 `kind`、`name`（`llm` 是模型名，`tool`、`approval` 是工具名，其余同 `kind`）、`started_at`、`offset_ms`、`duration_ms` 和 `status`（`ok` | `error` | `cancelled`）。
+- 每个 span 有 `kind`、`name`（`llm` 是模型快照 `provider/model`，`tool`、`approval` 是工具名，其余同 `kind`）、`started_at`、`offset_ms`、`duration_ms` 和 `status`（`ok` | `error` | `cancelled`）。
 - `api_turns.span_id` 指向对应的 `llm` span，`tool_calls.span_id` 指向对应的 `tool` span。模型生成的 `call_id` 只是工具调用的属性，不是 span 标识。
 - 正常结束、`max_tokens`、`max_turn_requests` 的根 span 是 `ok`，用户中断是 `cancelled`，故障是 `error`。
 - 重放历史（`session/load`）时，每条 `session/update` 的 `update` 对象带 `_meta.treeagent.traceId`，标出这条消息属于哪次任务：
@@ -150,7 +153,7 @@ run                    任务根 span，offset 为 0，耗时等于 wallMs
 ```
 → {"jsonrpc":"2.0","id":5,"method":"session/stats","params":{"sessionId":"72155b93","traceId":"d096f21034fac06bb9be23aa4c48d0f2"}}
 ← {"jsonrpc":"2.0","id":5,"result":{
-    "traceId":"d096f21034fac06bb9be23aa4c48d0f2","sessionId":"72155b93","model":"deepseek-v4.1-flash",
+    "traceId":"d096f21034fac06bb9be23aa4c48d0f2","sessionId":"72155b93","model":"copilot/deepseek-v4.1-flash-ioa",
     "startedAt":"2026-12-31T10:12:00.000Z","finishedAt":"2026-12-31T10:12:02.392Z","stopReason":"end_turn","status":"ok",
     "steps":2,"toolCalls":1,"tokens":2054,"promptTokens":1931,"completionTokens":123,
     "cacheHitTokens":1536,"cacheMissTokens":395,"reasoningTokens":0,"credit":0.02,
@@ -166,13 +169,78 @@ run                    任务根 span，offset 为 0，耗时等于 wallMs
 
 | 字段 | 说明 |
 |---|---|
-| `traceId, sessionId, model, startedAt, finishedAt, stopReason, status` | 任务信息。`status` 是根 span 的状态 |
+| `traceId, sessionId, model, startedAt, finishedAt, stopReason, status` | 任务信息。`model` 是会话保存的模型快照 `provider/model`；`status` 是根 span 的状态 |
 | 汇总字段 | 与 `_meta.treeagent` 的 17 个统计字段同名同义。由落库数据现算（整毫秒），与 prompt 回复里的值可能差 1ms 量级 |
 | `rounds[]` | 每次模型请求一条：`index` 从 1 开始，`spanId` 是对应的 llm span，其余是这次请求的耗时、token、`credit` 和 `finishReason` |
 | `tools[]` | 按工具名聚合，按首次调用顺序：`calls`、`errors`（状态不是 `ok` 的调用，含被拒绝和中断）、`totalMs`、`avgMs`、`maxMs`（毫秒，带小数） |
 | `spans[]` | 整条时间线，按 `offsetMs` 升序，字段同 spans 表；根 span 的 `parentSpanId` 为 `null` |
 
 出错时：缺参数 `-32602`；任务不存在或不属于该会话 `-32002`；任务还没结束（进程异常退出没来得及收尾）`-32600`；读库失败 `-32603`。
+
+## 模型与配置项
+
+模型别名和密钥保存在 `~/.treeagent/config.json`（格式见 README），客户端不需要直接读写这个文件。会话只记录解析后的快照：`sessions.model` 是 `provider/model`，`sessions.model_params` 是 `{"thinking":"...","effort":"..."}`，没有显式参数时为空。新建会话使用当前配置的 `default_model`；恢复会话沿用会话里保存的快照。
+
+`session/new` 和 `session/load` 的回复都带 `configOptions`，目前只有 `model` 一个下拉项：
+
+```json
+{"configOptions":[{
+  "id":"model","name":"模型","category":"model","type":"select","currentValue":"default",
+  "options":[
+    {"value":"default","name":"default（copilot/deepseek-v4.1-flash-ioa）"},
+    {"value":"reviewer","name":"reviewer（deepseek/deepseek-v4-pro · thinking=enabled, effort=high）"}
+  ]}]}
+```
+
+- `options[].value` 是模型别名。`currentValue` 是与会话快照（模型和参数都相同）匹配的别名；匹配不上时把会话快照本身合成一个选项，此时 `value` 是 `provider/model`。
+- 切换用 `session/set_config_option`：
+
+```
+→ {"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"6ec4042e","configId":"model","value":{"type":"select","value":"reviewer"}}}
+← {"jsonrpc":"2.0","id":4,"result":{"configOptions":[{"id":"model","name":"模型","category":"model","type":"select","currentValue":"reviewer","options":[...]}]}}
+```
+
+  `value.type` 可以省略；`value.value` 可以是别名，也可以是 `provider/model` 快照。修改立即写入会话库，下一轮任务生效（正在执行的那一轮仍用旧模型）。会话正在执行任务返回 `-32600`，会话没打开返回 `-32002`，`configId` 不支持、别名不存在或参数不合法返回 `-32602`。
+- 别名表变化后，TreeAgent 会给每个已打开的会话发 `session/update`：
+
+```
+← {"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"6ec4042e","update":{"sessionUpdate":"config_option_update","configOptions":[...]}}}
+```
+
+  客户端收到后整体替换下拉项和当前值即可。
+
+### 扩展方法
+
+以下方法以 `_treeagent/` 开头，是 TreeAgent 自己的扩展，参数和返回都是 camelCase JSON。出错统一返回 `-32602`（参数或配置有误）或 `-32603`（读写配置文件失败）。
+
+| 方法 | 参数 | 返回 |
+|---|---|---|
+| `_treeagent/models/list` | 无 | 模型别名列表 |
+| `_treeagent/models/set` | `{"alias","provider","model","thinking"?,"effort"?}` | 同 list，并推 `config_option_update` |
+| `_treeagent/models/delete` | `{"alias"}` | 同 list，并推 `config_option_update` |
+| `_treeagent/models/set_default` | `{"alias"}` | 同 list，并推 `config_option_update` |
+| `_treeagent/keys/list` | 无 | 各接口密钥是否已设置 |
+| `_treeagent/keys/set` | `{"provider","key"}` | 同 keys/list |
+
+模型别名列表：
+
+```json
+{"defaultModel":"default","models":[
+  {"alias":"default","provider":"copilot","model":"deepseek-v4.1-flash-ioa","default":true},
+  {"alias":"reviewer","provider":"deepseek","model":"deepseek-v4-pro","thinking":"enabled","effort":"high","default":false}]}
+```
+
+`models/set` 的 `thinking` 可选 `enabled` / `disabled`，`effort` 可选 `low` / `high` / `max`，只有 `deepseek` 支持；`thinking` 为 `disabled` 时不能带 `effort`。`models/delete` 不能删 `default_model` 指向的别名。`models/set_default` 只改默认指向，不改别名本身的内容。
+
+密钥列表：
+
+```json
+{"keys":[
+  {"provider":"copilot","env":"COPILOT_API_KEY","source":""},
+  {"provider":"deepseek","env":"DEEPSEEK_API_KEY","source":"config"}]}
+```
+
+`source` 为 `env`（固定环境变量）、`config`（config.json 的 `keys`）或空（未设置），任何返回都不含明文密钥。`keys/set` 的 `key` 为空字符串时删除 `config.json` 里的项；固定环境变量始终优先于配置文件。
 
 ## 与命令行共用会话
 
