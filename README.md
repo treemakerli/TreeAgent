@@ -124,3 +124,12 @@ sqlite3 -box ~/.treeagent/treeagent.db "SELECT seq, role, substr(content, 1, 60)
 ```bash
 go test -race ./...
 ```
+
+离线 ACP 冒烟单独执行（普通测试不包含 `smoke` 标签）：
+
+```bash
+go build -o treeagent .
+TREEAGENT_BIN="$PWD/treeagent" go test -tags=smoke -count=1 -timeout=45s -v ./tests/smoke
+```
+
+测试通过标准输入输出驱动两次真实的 `treeagent acp` 进程，使用临时 HOME 和工作目录，不继承接口密钥。验证首次配置、握手、模型切换、空会话不落库，以及缺少密钥导致任务失败后，重启仍能恢复原模型快照和用户消息。`TREEAGENT_BIN` 必须指向已构建的可执行文件（绝对路径）。
