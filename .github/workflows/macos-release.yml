@@ -1,12 +1,7 @@
-name: Build App
+name: Build macOS App
 
 on:
   workflow_dispatch:
-    inputs:
-      treeagent_ref:
-        description: "覆盖 TreeAgent.version 里的 ref（分支 / tag / commit）"
-        required: false
-        type: string
   push:
     tags:
       - "v*"
@@ -26,28 +21,31 @@ jobs:
           go-version: "1.25.x"
 
       - name: Run tests
+        working-directory: clients/macos
         run: |
           chmod +x scripts/*.sh
           ./scripts/test.sh
 
       - name: Build app with embedded treeagent
-        env:
-          TREEAGENT_REF: ${{ inputs.treeagent_ref }}
+        working-directory: clients/macos
         run: |
           chmod +x scripts/*.sh
           ./scripts/bundle-app.sh --bundle-agent
 
       - name: Verify embedded agent
+        working-directory: clients/macos
         run: |
           test -x build/TreeAgent.app/Contents/Resources/treeagent
           file build/TreeAgent.app/Contents/MacOS/TreeAgentDesktop
           file build/TreeAgent.app/Contents/Resources/treeagent
 
       - name: Smoke test embedded agent
+        working-directory: clients/macos
         run: |
           SHELL=/bin/sh TREEAGENT_BIN="$PWD/build/TreeAgent.app/Contents/Resources/treeagent" swift run TreeAgentSmoke
 
       - name: Zip app
+        working-directory: clients/macos
         run: |
           ARCH="$(uname -m)"
           VERSION="${GITHUB_REF_NAME#v}"
@@ -61,10 +59,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: TreeAgent-app
-          path: build/TreeAgent-*.zip
+          path: clients/macos/build/TreeAgent-*.zip
 
       - name: Attach to GitHub Release (tags only)
         if: startsWith(github.ref, 'refs/tags/v')
+        working-directory: clients/macos
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

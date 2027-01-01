@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 把 SwiftPM 产物组装成 TreeAgent.app。
 # 默认不内置 treeagent（开发期用 TREEAGENT_BIN 或 ~/GithubProjects/TreeAgent/treeagent）；
-# 加 --bundle-agent 时按 TreeAgent.version 构建并内置到 Contents/Resources/treeagent（CI / 发布包用）。
+# 加 --bundle-agent 时从仓库根目录构建 treeagent 并内置到 Contents/Resources/treeagent（CI / 发布包用）。
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

@@ -3,7 +3,7 @@
 TreeAgent 的 macOS 图形壳子（SwiftUI + [swift-acp](https://github.com/wiedymi/swift-acp)）。
 
 - 深度耦合 TreeAgent：不需要配置 agent，打开就是 TreeAgent。
-- 只通过 ACP 协议（stdin/stdout 上的 JSON-RPC）通信，不链接 Go 代码、不直接读 `treeagent.db`；TreeAgent 仓库零改动。
+- 只通过 ACP 协议（stdin/stdout 上的 JSON-RPC）通信，不链接 Go 代码、不直接读 `treeagent.db`。
 - 主产品线仍是命令行 agent，这里只做可视化。
 
 ## 当前功能（v0.1）
@@ -23,6 +23,8 @@ TreeAgent 的 macOS 图形壳子（SwiftUI + [swift-acp](https://github.com/wied
 
 ## 目录结构
 
+以下路径都相对于 `clients/macos`：
+
 ```
 Sources/TreeAgentDesktopCore/   状态机与纯逻辑（可测试，不依赖 SwiftUI）
   AgentLocator.swift            查找 treeagent 的可执行文件
@@ -38,29 +40,35 @@ Sources/TreeAgentDesktop/       SwiftUI 界面
   SettingsView.swift            设置面板（模型别名 + API 密钥）
 Tests/TreeAgentDesktopCoreTests 核心逻辑测试（不依赖 XCTest / Swift Testing）
 Tests/Smoke/main.swift          对着真实 treeagent 进程的冒烟脚本
-scripts/build-treeagent.sh      按 TreeAgent.version 构建 treeagent（发布期 / CI 用）
+scripts/build-treeagent.sh      从仓库根目录构建 treeagent（发布期 / CI 用）
 scripts/bundle-app.sh           组装 TreeAgent.app；--bundle-agent 时内置二进制
 scripts/test.sh                 跑核心测试
-TreeAgent.version               固定的 TreeAgent 仓库地址和 ref
-.github/workflows/release.yml   CI：测试 → 构建 → 内置 treeagent → 打包 zip / 挂 Release
 ```
+
+仓库根目录另有 `docs/protocol.md`（ACP 协议说明）和 `.github/workflows/macos-release.yml`（本客户端的发布流水线）。
 
 ## 开发
 
 要求：macOS 14+、Swift 6 工具链（只装 Command Line Tools 即可编译）、Go 1.25（构建 treeagent 时用）。
 
+所有命令在 `clients/macos` 下执行：
+
 ```bash
+cd clients/macos
+
 # 1. 跑核心逻辑测试
 ./scripts/test.sh
 
-# 2. 组装开发包（不内置 agent，运行时查找 TREEAGENT_BIN 或开发目录）
+# 2. 组装开发包（不内置 agent，运行时查找 TREEAGENT_BIN 或仓库根目录的 treeagent）
 ./scripts/bundle-app.sh
-TREEAGENT_BIN=~/GithubProjects/TreeAgent/treeagent open --env TREEAGENT_BIN="$HOME/GithubProjects/TreeAgent/treeagent" build/TreeAgent.app
+open --env TREEAGENT_BIN="$HOME/GithubProjects/TreeAgent/treeagent" build/TreeAgent.app
 
 # 3. 组装内置 agent 的包（本地验证 CI 路径）
 ./scripts/bundle-app.sh --bundle-agent
 open build/TreeAgent.app
 ```
+
+开发用的 `treeagent` 在仓库根目录 `go build -o treeagent .`。
 
 调试时常用环境变量：
 
@@ -82,14 +90,13 @@ SHELL=/bin/sh TREEAGENT_BIN=... TREEAGENT_SMOKE_PROMPT=1 swift run TreeAgentSmok
 
 内置只发生在**发布期（CI / 打发布包）**，开发构建不拷二进制：
 
-1. `TreeAgent.version` 固定 `repo` 和 `ref`（分支 / tag / commit）。
-2. `scripts/build-treeagent.sh` 拉取该 ref，用 `CGO_ENABLED=0` 交叉编译（modernc SQLite 纯 Go，无需 cgo），输出到指定路径。
-3. `scripts/bundle-app.sh --bundle-agent` 把它放进 `TreeAgent.app/Contents/Resources/treeagent`，先签内置二进制再签 App（本地默认 ad-hoc）。
-4. 壳子启动时 `AgentLocator` 按优先级找到它并执行 `treeagent acp`。
+1. `scripts/build-treeagent.sh` 从仓库根目录的当前 commit 构建 `treeagent`，用 `CGO_ENABLED=0` 交叉编译（modernc SQLite 纯 Go，无需 cgo），输出到指定路径。
+2. `scripts/bundle-app.sh --bundle-agent` 把它放进 `TreeAgent.app/Contents/Resources/treeagent`，先签内置二进制再签 App（本地默认 ad-hoc）。
+3. 壳子启动时 `AgentLocator` 按优先级找到它并执行 `treeagent acp`。
 
-CI（`.github/workflows/release.yml`）：
+CI（`.github/workflows/macos-release.yml`）：
 
-- push `v*` tag 或手动 `workflow_dispatch` 触发；手动触发可用 `treeagent_ref` 覆盖版本 pin。
+- push `v*` tag 或手动 `workflow_dispatch` 触发，打的 tag 在主仓。
 - 流程：`./scripts/test.sh` → `bundle-app.sh --bundle-agent` → 冒烟 → 打 zip（`TreeAgent-<version>-<arch>.zip`）→ tag 时挂到 GitHub Release。
 - 产物架构跟随 runner（arm64 / x86_64 单架构，不是 universal）；使用 ad-hoc 签名，未做 Developer ID 签名和公证，其他 Mac 首次打开需右键打开或自行去隔离属性。
 - 没有开启 App Sandbox（TreeAgent 要读写 `~/.treeagent`、项目目录并联网调用模型，沙箱下会被拦）。
@@ -105,7 +112,7 @@ CI（`.github/workflows/release.yml`）：
 - 壳子声明不支持文件系统和终端委托能力（`fs=false, terminal=false`），TreeAgent 自带工具，不会回调这两类请求。
 - 模型配置项：`session/new` 与 `session/load` 返回 `configOptions`（目前只有 `id=model` 的 select，选项是模型别名，当前值是别名或 `provider/model` 快照）。切换调 `session/set_config_option`；TreeAgent 在别名表变化时给已打开会话推 `config_option_update`，壳子收到后直接替换下拉选项。
 - 设置面板走 TreeAgent 的扩展方法：`_treeagent/models/list|set|delete|set_default` 和 `_treeagent/keys/list|set`；返回值只带别名参数和密钥来源（`env` / `config` / 空），不含密钥明文。provider 是 TreeAgent 内置的，壳子不提供增删。
-- 详细协议说明见 TreeAgent 仓库 `docs/protocol.md`。
+- 详细协议说明见仓库根目录 [docs/protocol.md](../../docs/protocol.md)。
 
 ## 已知限制 / 后续
 
@@ -114,4 +121,4 @@ CI（`.github/workflows/release.yml`）：
 - agent 进程异常退出后不会自动重启，需要重开 App。
 - swift-acp 在 `launch` 时会同步执行用户的 login shell 加载环境变量；如果 shell 配置很慢或异常，启动可能被拖住（上游行为）。
 - 未做签名 / 公证流程，CI 产物仅 arm64 或 x86_64 单架构。
-- `TreeAgent.version` 固定在 TreeAgent main 的 commit 上（当前依赖 `session/stats`、重放 update 带 traceId、`configOptions` / `session/set_config_option` 和 `_treeagent/*` 扩展方法）；升级时改 ref 后重新打包。
+- 内置的 `treeagent` 跟随打包时的仓库 commit 一起发布（当前依赖 `session/stats`、重放 update 带 traceId、`configOptions` / `session/set_config_option` 和 `_treeagent/*` 扩展方法）；合仓后不会再和本体版本错位。

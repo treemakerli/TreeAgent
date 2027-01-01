@@ -4,6 +4,20 @@
 
 核心是一个循环：把全部历史发给模型，模型要用工具就在本地执行并把结果交回去，直到模型不再调用工具。
 
+## 仓库结构
+
+| 路径 | 职责 |
+|---|---|
+| 根目录（`main.go`、`internal/`） | TreeAgent 本体，不依赖任何客户端 |
+| `clients/<平台>` | 给 TreeAgent 定制的图形客户端，只通过 ACP 协议调用 `treeagent acp`，不链接 Go 代码 |
+| `docs/` | 协议与实现说明 |
+
+现有的客户端：
+
+- `clients/macos`：macOS 图形客户端（SwiftUI），见 [clients/macos/README.md](clients/macos/README.md)。
+
+新增客户端时按同样原则放 `clients/<平台>`，本体和已有客户端不受影响。
+
 ## 配置
 
 配置只有一个文件 `~/.treeagent/config.json`，首次运行自动创建（权限 0600，权限过宽时程序会拒绝启动）：
@@ -64,6 +78,8 @@ go build -o treeagent .
 ## 图形客户端
 
 `treeagent acp` 通过 stdin/stdout 提供 [ACP](https://agentclientprotocol.com) 协议，Zed、JetBrains 等支持 ACP 的客户端可以直接接入。协议说明和接入配置见 [docs/protocol.md](docs/protocol.md)。
+
+本仓的 `clients/macos` 是给 TreeAgent 定制的 macOS 客户端，内置 `treeagent` 可执行文件并默认连接它。
 
 ## 代码结构
 

@@ -14,7 +14,7 @@ public struct AgentCandidate: Equatable, Sendable {
 /// 按优先级查找 treeagent：
 /// 1. 环境变量 TREEAGENT_BIN（调试时指向本机最新编译产物）
 /// 2. App 包内置的 Contents/Resources/treeagent（发布包走这条）
-/// 3. 开发期 fallback：~/GithubProjects/TreeAgent/treeagent
+/// 3. 开发期 fallback：~/GithubProjects/TreeAgent/treeagent（仓库根目录 go build 的产物）
 public enum AgentLocator {
     public static let envKey = "TREEAGENT_BIN"
     public static let bundledExecutableName = "treeagent"

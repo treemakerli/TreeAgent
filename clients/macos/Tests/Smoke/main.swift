@@ -183,7 +183,7 @@ func runSmoke() async -> Int32 {
     // 2. 可选的真实 prompt：验证权限请求 -> 同意 -> 工具执行 -> 结束状态
     if env["TREEAGENT_SMOKE_PROMPT"] == "1" {
         let project = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("GithubProjects/TreeAgent-Desktop/build/smoke-project", isDirectory: true)
+            .appendingPathComponent("GithubProjects/TreeAgent/clients/macos/build/smoke-project", isDirectory: true)
         try? FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
         let filename = "smoke-\(UUID().uuidString.prefix(8)).txt"
         let targetPath = project.appendingPathComponent(filename).path
