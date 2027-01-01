@@ -12,7 +12,7 @@ type Message struct {
 	Role       string     `json:"role"`
 	Content    string     `json:"content"`
 	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string     `json:"tool_call_id,omitempty"`
+	ToolCallID string     `json:"tool_call_id_qa,omitempty"`
 	// ReasoningContent 是推理模型返回的思考内容。带工具调用时，后续请求必须原样回传，
 	// 否则部分接口（如 DeepSeek）会返回 400。模型没返回时为空，不序列化。
 	ReasoningContent string `json:"reasoning_content,omitempty"`
