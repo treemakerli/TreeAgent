@@ -363,7 +363,6 @@ func runACP(server *acp.Server) error {
 	// 客户端崩溃后写 stdout 会触发 SIGPIPE，默认行为是立即退出，同样来不及清理。
 	// 不用 signal.Ignore：被忽略的信号会传给 bash 启动的子进程。
 	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
-	fmt.Fprintln(os.Stdout, "M3 QA startup")
 	return server.Serve(ctx, os.Stdin, os.Stdout)
 }
 
