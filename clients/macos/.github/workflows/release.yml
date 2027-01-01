@@ -1,0 +1,72 @@
+name: Build App
+
+on:
+  workflow_dispatch:
+    inputs:
+      treeagent_ref:
+        description: "覆盖 TreeAgent.version 里的 ref（分支 / tag / commit）"
+        required: false
+        type: string
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # 用较新的 macOS runner；产出架构跟随 runner（arm64 / x86_64）
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+
+      - name: Run tests
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/test.sh
+
+      - name: Build app with embedded treeagent
+        env:
+          TREEAGENT_REF: ${{ inputs.treeagent_ref }}
+        run: |
+          chmod +x scripts/*.sh
+          ./scripts/bundle-app.sh --bundle-agent
+
+      - name: Verify embedded agent
+        run: |
+          test -x build/TreeAgent.app/Contents/Resources/treeagent
+          file build/TreeAgent.app/Contents/MacOS/TreeAgentDesktop
+          file build/TreeAgent.app/Contents/Resources/treeagent
+
+      - name: Smoke test embedded agent
+        run: |
+          SHELL=/bin/sh TREEAGENT_BIN="$PWD/build/TreeAgent.app/Contents/Resources/treeagent" swift run TreeAgentSmoke
+
+      - name: Zip app
+        run: |
+          ARCH="$(uname -m)"
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [[ "$GITHUB_REF_TYPE" != "tag" || -z "$VERSION" ]]; then
+            VERSION="dev-${GITHUB_SHA::7}"
+          fi
+          ditto -c -k --keepParent build/TreeAgent.app "build/TreeAgent-${VERSION}-${ARCH}.zip"
+          ls -lh build/*.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TreeAgent-app
+          path: build/TreeAgent-*.zip
+
+      - name: Attach to GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" build/TreeAgent-*.zip --generate-notes \
+            || gh release upload "$GITHUB_REF_NAME" build/TreeAgent-*.zip --clobber
