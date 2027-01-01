@@ -118,7 +118,7 @@ func run() error {
 		if err != nil {
 			return llm.Target{}, err
 		}
-		baseURL, key, err := current.Target(provider)
+		baseURL, key, err := modelTarget(current, provider)
 		if err != nil {
 			return llm.Target{}, err
 		}

@@ -133,3 +133,14 @@ TREEAGENT_BIN="$PWD/treeagent" go test -tags=smoke -count=1 -timeout=45s -v ./te
 ```
 
 测试通过标准输入输出驱动两次真实的 `treeagent acp` 进程，使用临时 HOME 和工作目录，不继承接口密钥。验证首次配置、握手、模型切换、空会话不落库，以及缺少密钥导致任务失败后，重启仍能恢复原模型快照和用户消息。`TREEAGENT_BIN` 必须指向已构建的可执行文件（绝对路径）。
+
+离线场景 E2E 使用独立构建，不替代上述正式版冒烟：
+
+```bash
+go build -mod=readonly -tags=e2e -o treeagent-e2e .
+TREEAGENT_BIN="$PWD/treeagent-e2e" go test -mod=readonly -tags=e2e -count=1 -timeout=120s -v ./tests/e2e/...
+```
+
+只有 `e2e` 构建读取测试进程分配的 `TREEAGENT_E2E_PORT`，使用虚拟密钥访问 `127.0.0.1`，缺少有效端口时直接报错。不要发布这个二进制。测试使用真实 ACP 子进程、HTTP/SSE、工具、临时文件和 SQLite；Fake LLM 逐轮核对消息、调用 ID 和工具结果，不评估模型自主决策。
+
+`tests/e2e/scenarios_test.go` 包含 E01–E10：流式对话、读取、批准写入、拒绝写入、读取后编辑、等待审批时取消、500 重试、断流、步数上限、重启恢复。单独复现一个场景时，在 `go test` 命令里加 `-run '^TestE05_'`。
