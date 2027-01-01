@@ -1,4 +1,4 @@
-module github.com/treemakerli/TreeAgent
+module github.com/treemakerli/TreeAgent-M1-Intentional-Failure
 
 go 1.25.0
 
