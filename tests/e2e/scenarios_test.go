@@ -42,6 +42,7 @@ func TestE04_RejectWrite(t *testing.T) {
 	s := start(t, "写入 note.txt", write, text("已放弃写入"))
 	s.permission(write, "reject", func() { s.expectAbsent("note.txt") })
 	s.run("end_turn", 2, "已放弃写入", "w1:write:pending", "w1:failed")
+	s.expectAbsent("note.txt")
 }
 
 func TestE05_ReadThenEdit(t *testing.T) {
