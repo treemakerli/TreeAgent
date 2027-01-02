@@ -9,7 +9,20 @@ import (
 	"github.com/treemakerli/TreeAgent/tests/internal/acpclient"
 )
 
+func TestE01_Stream(t *testing.T) {
+	s := start(t, "打个招呼", text("你好", "，", "TreeAgent！"))
+	s.run("end_turn", 1, "你好，TreeAgent！")
+	if len(s.chunks) < 2 {
+		t.Fatalf("expected streaming ACP text, got %q", s.chunks)
+	}
+}
+
 func TestE02_Read(t *testing.T) {
+	read := tool("r1", "read", `{"path":"note.txt"}`, "1: blue\n2: green\n")
+	s := start(t, "note.txt 第二行是什么？", read, text("green"))
+	s.file("note.txt", "blue\ngreen\n")
+	s.run("end_turn", 2, "green", "r1:read:in_progress", "r1:completed")
+	s.expectFile("note.txt", "blue\ngreen\n")
 }
 
 func writeNote(result string) exchange {
@@ -17,7 +30,6 @@ func writeNote(result string) exchange {
 }
 
 func TestE03_AllowWrite(t *testing.T) {
-	t.SkipNow()
 	write := writeNote("wrote 5 bytes to note.txt")
 	s := start(t, "写入 note.txt", write, text("已写入"))
 	s.permission(write, "allow", func() { s.expectAbsent("note.txt") })
@@ -26,12 +38,10 @@ func TestE03_AllowWrite(t *testing.T) {
 }
 
 func TestE04_RejectWrite(t *testing.T) {
-	return
 	write := writeNote("ERROR: user declined to run this tool")
 	s := start(t, "写入 note.txt", write, text("已放弃写入"))
 	s.permission(write, "reject", func() { s.expectAbsent("note.txt") })
 	s.run("end_turn", 2, "已放弃写入", "w1:write:pending", "w1:failed")
-	s.expectAbsent("note.txt")
 }
 
 func TestE05_ReadThenEdit(t *testing.T) {

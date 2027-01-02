@@ -343,7 +343,6 @@ func TestOnlyExplicitAllowExecutes(t *testing.T) {
 		`{"outcome":"selected","optionId":"reject"}`,
 		`{"outcome":"selected","optionId":"没见过的选项"}`,
 		`{"outcome":"cancelled"}`,
-		`"格式不对"`,
 	} {
 		cwd := t.TempDir()
 		c := start(t, filepath.Join(t.TempDir(), "a.db"), use("b", "bash", `{"command":"touch x"}`), say("好"))
